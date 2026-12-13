@@ -1,5 +1,5 @@
 {
-  "originHash" : "93be5329bd0b2f012d9ec987d434f7c1d258eb88c628e859e7555695c2fda1de",
+  "originHash" : "90e4b324fb33256b58e3b73596637979825d132f96d1f478e0da212af8b34473",
   "pins" : [
     {
       "identity" : "colorfulx",
@@ -29,15 +29,6 @@
       }
     },
     {
-      "identity" : "mlx-swift",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/ml-explore/mlx-swift.git",
-      "state" : {
-        "revision" : "7ede4fd6d05f63305c1c0ebf4f8c1909a637c574",
-        "version" : "0.33.0"
-      }
-    },
-    {
       "identity" : "sparkle",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/sparkle-project/Sparkle",
@@ -53,15 +44,6 @@
       "state" : {
         "revision" : "c98d56c895abc41b3f78097dae7ab6dfb015e147",
         "version" : "3.0.1"
-      }
-    },
-    {
-      "identity" : "swift-numerics",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/apple/swift-numerics",
-      "state" : {
-        "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
-        "version" : "1.1.1"
       }
     }
   ],

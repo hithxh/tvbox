@@ -3,97 +3,44 @@ import TVCore
 
 struct LiveView: View {
     @Environment(Store.self) private var store
-    @State private var query = ""
-    #if !os(tvOS)
-    @State private var editing = false
-    #endif
-    /// The open profile's live searches, as Music keeps its own (#3864).
-    @AppStorage("liveSearchHistory", store: Profiles.shared.currentDefaults) private var historyData = Data()
     /// Play Last Channel (#3985): Live TV opens on the channel watched last.
-    @StoredSetting(LastLiveChannel.resumeKey) private var playsLastChannel = false
-    /// Play Last Channel ran when the tab first showed; coming back from a playlist or the player doesn't run it again.
-    @State private var resumedOnAppear = false
+    @StoredSetting(LastLiveChannel.resumeKey) private var playsLastChannel = true
     @State private var resuming = false
-    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    /// A search the viewer asked for (Return, or a past one picked): newest first in Recent Searches.
-    private func remember(_ text: String) {
-        guard Incognito.remembers else { return }
-        historyData = SearchHistory.encode(SearchHistory.adding(text, to: SearchHistory.decode(historyData)))
-    }
+    @State private var resumeFinished = false
+
     var body: some View {
         Group {
-            if case let sources = store.liveSources, !sources.isEmpty {
-                ScrollView {
-                    Group {
-                        if trimmed.isEmpty {
-                            VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
-                                let past = SearchHistory.decode(historyData)
-                                RecentSearches(history: past, clear: { historyData = Data() },
-                                               remove: { historyData = SearchHistory.encode(SearchHistory.removing($0, from: past)) }) { item in
-                                    query = item; remember(item)
-                                }
-                                LiveSourceGrid(sources: sources, grouped: true)
-                                #if os(tvOS)
-                                // No toolbar on Apple TV: the way to hide a platform or bring one back is where the list ends.
-                                RouteLink { LiveSourcesEditor(presented: false) } label: {
-                                    Label(L10n.text("Hide or Show Live TV"), systemImage: "eye.slash")
-                                }
-                                .buttonStyle(.bordered)
-                                #endif
-                            }
-                        } else {
-                            LiveSearchResults(query: trimmed, sources: sources)
-                        }
-                    }.pageContainer()
-                }
-                .catalogSearchable(text: $query, prompt: L10n.text("Search live rooms and channels"))
-                .onSearchSubmit { remember(query) }
-                #if os(macOS)
-                .searchBackButton(!trimmed.isEmpty) { query = "" }
-                #endif
-                #if DEBUG
-                // `-qaSection live -qaQuery <text>` shows the Live tab's search.
-                .task { if QALaunch.page == nil, let text = UserDefaults.standard.string(forKey: "qaQuery") { query = text } }
-                #endif
-            } else if !store.allLiveSources.isEmpty {
-                // Everything was hidden: say so, rather than asking for a subscription the viewer already has.
-                #if os(tvOS)
-                VStack(spacing: 40) {
-                    EmptyResults(symbol: "eye.slash", title: L10n.text("All Live TV Is Hidden"),
-                                 message: L10n.text("Show platforms and playlists again in Hide or Show Live TV."))
-                    RouteLink { LiveSourcesEditor(presented: false) } label: { Text(L10n.text("Hide or Show Live TV")) }.buttonStyle(.bordered)
-                }
-                #else
-                EmptyPage(symbol: "eye.slash", title: L10n.text("All Live TV Is Hidden"),
-                          message: L10n.text("Show platforms and playlists again in Hide or Show Live TV."),
-                          action: L10n.text("Hide or Show Live TV"), actionSymbol: "eye", perform: { editing = true })
-                #endif
-            } else {
+            if store.liveSources.isEmpty {
                 EmptyPage(symbol: AppSection.live.icon, title: L10n.text("Connect a Live Subscription"),
                           message: L10n.text("In Settings, add a TVBox subscription with live playlists, an M3U or TXT live playlist, or live plugins."),
                           action: AppSection.settings.title, actionSymbol: AppSection.settings.icon, perform: { store.section = .settings })
+            } else if !resumeFinished {
+                VStack(spacing: 16) {
+                    ProgressView()
+                    Text(L10n.text("Starting Live TV…")).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                EmptyPage(symbol: AppSection.live.icon, title: L10n.text("Live TV"),
+                          message: L10n.text("Choose a channel in Settings → Live TV → Live Channels."),
+                          action: L10n.text("Play Last Channel"), actionSymbol: "play.fill",
+                          perform: { Task { await resume(force: true) } }) {
+                    Button(L10n.text("Live Channels in Settings")) { store.section = .settings }
+                        .buttonStyle(.plain)
+                }
             }
         }
         .screenBackdrop()
         .tabTitle(L10n.text("Live TV"))
-        // Each time Live TV is opened: the first time its page shows, and on coming back to its tab later.
-        .task { if !resumedOnAppear { resumedOnAppear = true; await resumeLastChannel() } }
-        .onChange(of: store.section) { _, section in if section == .live { Task { await resumeLastChannel() } } }
-        #if !os(tvOS)
-        .toolbar {
-            // Hiding a platform, bringing one back, and adding or removing a playlist (#601, #837).
-            if !store.allLiveSources.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Button(L10n.text("Edit")) { editing = true }.accessibilityIdentifier("live.edit")
-                }
-            }
-        }
-        .sheet(isPresented: $editing) { LiveSourcesEditor(presented: true) }
-        #if DEBUG
-        // `-qaEditLive 1` opens Hide or Show Live TV for screenshots.
-        .task { if UserDefaults.standard.bool(forKey: "qaEditLive") { try? await Task.sleep(for: .seconds(2)); editing = true } }
-        #endif
-        #endif
+        .task { await resume() }
+        .onChange(of: store.section) { _, section in if section == .live { Task { await resume() } } }
+    }
+
+    private func resume(force: Bool = false) async {
+        guard !resuming, store.playing == nil else { return }
+        resumeFinished = false
+        await resumeLastChannel(force: force)
+        resumeFinished = true
     }
 }
 
@@ -102,8 +49,8 @@ extension LiveView {
     /// work as if it had been picked there (#3985). Nothing when the switch is off, something already plays, the
     /// playlist is gone or hidden, or the playlist no longer lists the channel. A playlist that can't be loaded right now
     /// still gets its channel tried, alone.
-    private func resumeLastChannel() async {
-        guard playsLastChannel, !resuming, store.playing == nil,
+    private func resumeLastChannel(force: Bool = false) async {
+        guard force || playsLastChannel, !resuming, store.playing == nil,
               let last = LastLiveChannel.load(from: Profiles.shared.currentDefaults),
               let source = store.liveSources.first(where: { $0.id == last.source }) else { return }
         resuming = true
@@ -128,6 +75,41 @@ extension LiveGuide {
                                     context: GuideRequestContext(sourceID: source.id, origin: source.url, headers: source.headers)) else { return nil }
         guide.load(channels)
         return guide
+    }
+}
+
+/// Settings › Live TV › Live Channels: the platforms and playlists, to start a channel from Settings.
+struct LiveChannelsView: View {
+    @Environment(Store.self) private var store
+    @State private var query = ""
+    @State private var editing = false
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        Group {
+            if case let sources = store.liveSources, !sources.isEmpty {
+                ScrollView {
+                    if trimmed.isEmpty {
+                        LiveSourceGrid(sources: sources, grouped: true).pageContainer()
+                    } else {
+                        LiveSearchResults(query: trimmed, sources: sources).pageContainer()
+                    }
+                }
+                .catalogSearchable(text: $query, prompt: L10n.text("Search live rooms and channels"))
+            } else if !store.allLiveSources.isEmpty {
+                EmptyPage(symbol: "eye.slash", title: L10n.text("All Live TV Is Hidden"),
+                          message: L10n.text("Show platforms and playlists again in Hide or Show Live TV."),
+                          action: L10n.text("Hide or Show Live TV"), actionSymbol: "eye",
+                          perform: { editing = true })
+            } else {
+                EmptyPage(symbol: AppSection.live.icon, title: L10n.text("Connect a Live Subscription"),
+                          message: L10n.text("In Settings, add a TVBox subscription with live playlists, an M3U or TXT live playlist, or live plugins."),
+                          action: AppSection.sites.title, actionSymbol: AppSection.sites.icon,
+                          perform: { store.section = .sites })
+            }
+        }
+        .navigationTitle(L10n.text("Live Channels"))
+        .sheet(isPresented: $editing) { LiveSourcesEditor(presented: true) }
     }
 }
 

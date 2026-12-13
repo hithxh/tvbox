@@ -177,6 +177,12 @@ struct LivePluginOfferSection: View {
     /// Icons of the plugins not installed yet, read from their ZIPs.
     @State private var previews: [String: URL] = [:]
 
+    init(title: String, address: URL, entries: [LivePlugins.Entry]) {
+        self.title = title
+        self.address = address
+        self.entries = entries
+    }
+
     var body: some View {
         content
             #if !os(tvOS)
@@ -242,9 +248,9 @@ struct LivePluginOfferSection: View {
         }
     }
 
-    private enum State { case available, update, installed }
+    private enum InstallState { case available, update, installed }
 
-    private func state(_ entry: LivePlugins.Entry) -> State {
+    private func state(_ entry: LivePlugins.Entry) -> InstallState {
         guard let current = LivePlugins.shared.installed(entry.pluginId) else { return .available }
         return current.version == entry.version && (entry.sha256.isEmpty || entry.sha256 == current.sha256) ? .installed : .update
     }

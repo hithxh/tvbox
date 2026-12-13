@@ -3,6 +3,7 @@ import TVCore
 
 struct HomeView: View {
     @Environment(Store.self) private var store
+    @Environment(\.openRoute) private var openRoute
     private var openSection = SectionOpener()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -12,8 +13,6 @@ struct HomeView: View {
     #endif
     /// The first frame is only the section placeholders. The source row is built on the next turn, so the page can appear before that layout.
     @State private var settled = false
-    /// Whether the Watch Now "Clear history" button's confirmation is showing (#3520).
-    @State private var confirmsClearHistory = false
 
     var body: some View {
         #if os(tvOS)
@@ -58,7 +57,6 @@ struct HomeView: View {
     private var showsPinnedSources: Bool { store.watchNowLayout.shows(HomeSection.pinnedSources.rawValue) }
     private var showsRecommendations: Bool { store.watchNowLayout.shows(HomeSection.recommendations.rawValue) }
     private var showsFavorites: Bool { store.watchNowLayout.shows(HomeSection.favorites.rawValue) }
-    private var showsLiveTV: Bool { store.watchNowLayout.shows(HomeSection.liveTV.rawValue) }
 
     private var classic: some View {
         // The column width, not the placeholders' own width. A row of fixed cards is wider than the
@@ -110,7 +108,6 @@ struct HomeView: View {
             || (showsPinnedSources && !store.pinnedSources.isEmpty)
             || showsRecommendations
             || (showsFavorites && !store.homeFavorites.isEmpty)
-            || (showsLiveTV && !store.liveSources.isEmpty)
     }
 
     @ViewBuilder private var sections: some View {
@@ -123,9 +120,8 @@ struct HomeView: View {
                     case .source(let site): WatchNowClassicSourceRow(site: site, config: config)
                     }
                 }
-                if !(showsContinueWatching || showsPinnedSources || showsRecommendations || showsFavorites || showsLiveTV),
+                if !(showsContinueWatching || showsPinnedSources || showsRecommendations || showsFavorites),
                    store.watchNowLayout.sourceRows.isEmpty { allHidden }
-                WatchNowEditButton()
             } else {
                 if showsContinueWatching, !store.continueWatching.isEmpty { continueWatching(store.continueWatching) }
                 welcome
@@ -143,15 +139,13 @@ struct HomeView: View {
         case .recommendations: RecommendationsView(config: config)
         case .favorites:
             if !store.homeFavorites.isEmpty { favorites }
-        case .liveTV:
-            if !store.liveSources.isEmpty { playlists(config).id("live") }
         }
     }
 
     private func placeholders(_ config: Subscription) -> some View {
         VStack(alignment: .leading, spacing: Layout.sectionSpacing) {
             if showsContinueWatching, !store.continueWatching.isEmpty {
-                loadingSection(HomeSection.continueWatching.title, action: { openSection(.history) }) { cardRow }
+                loadingSection(HomeSection.continueWatching.title, action: { openRoute?(Route { AnyView(PlaybackHistoryView()) }) }) { cardRow }
             }
             if showsPinnedSources, !store.pinnedSources.isEmpty {
                 loadingSection(HomeSection.pinnedSources.title, action: { openSection(.sites) }) { cardRow }
@@ -165,10 +159,7 @@ struct HomeView: View {
                 .accessibilityLabel(L10n.text("Loading…"))
             }
             if showsFavorites, !store.homeFavorites.isEmpty {
-                loadingSection(HomeSection.favorites.title, action: { openSection(.favorites) }) { cardRow }
-            }
-            if showsLiveTV, !store.liveSources.isEmpty {
-                loadingSection(HomeSection.liveTV.title, action: { openSection(.live) }) { ChannelSkeletonGrid(count: 3) }
+                loadingSection(HomeSection.favorites.title, action: { openRoute?(Route { AnyView(FavoritesView()) }) }) { cardRow }
             }
         }
     }
@@ -313,24 +304,11 @@ struct HomeView: View {
 
     private func continueWatching(_ entries: [PlaybackHistoryEntry]) -> some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            // SectionHeader only takes a title button, so the delete sits beside it (#3520):
-            // clearing history lived only inside the history page, behind its "…" menu.
-            HStack {
-                SectionHeader(title: L10n.text("Continue Watching")) { openSection(.history) }
-                Spacer()
-                Button { confirmsClearHistory = true } label: {
-                    Label(L10n.text("Clear history"), systemImage: "trash").labelStyle(.iconOnly)
-                }
-                .buttonStyle(.plain).frame(width: 44, height: 44)
-                .accessibilityIdentifier("home.continueWatching.clearHistory")
-                .historyDeleteConfirmation(isPresented: $confirmsClearHistory) {
-                    store.playbackHistory.remove(Set(store.visibleHistory.map(\.id)))
-                }
-            }
+            SectionHeader(title: L10n.text("Continue Watching")) { openRoute?(Route { AnyView(PlaybackHistoryView()) }) }
             ChipRow {
                 HStack(spacing: Layout.cardSpacing) {
                     ForEach(entries.prefix(12)) {
-                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                        HistoryCard(entry: $0, cardWidth: DiscoverLayout.posterWidth)
                     }
                 }.padding(.vertical, 6)
             }
@@ -339,7 +317,7 @@ struct HomeView: View {
 
     private var favorites: some View {
         VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            SectionHeader(title: L10n.text("Favorites")) { openSection(.favorites) }
+            SectionHeader(title: L10n.text("Favorites")) { openRoute?(Route { AnyView(FavoritesView()) }) }
             ChipRow {
                 HStack(spacing: Layout.cardSpacing) {
                     ForEach(Array(store.homeFavorites.prefix(12))) { item in
@@ -347,15 +325,6 @@ struct HomeView: View {
                     }
                 }.padding(.vertical, 6)
             }
-        }
-    }
-
-    private func playlists(_ config: Subscription) -> some View {
-        VStack(alignment: .leading, spacing: Layout.headerSpacing) {
-            SectionHeader(title: L10n.text("Live TV")) { openSection(.live) }
-            // Every platform, then one row of playlists. Grouped (#3089): a playlist-only subscription's card
-            // shows the subscription's own name, as the Live tab does, instead of the playlist's generic one.
-            LiveSourceGrid(sources: store.liveSources.filter(\.isBuiltIn) + store.liveSources.filter { !$0.isBuiltIn }.prefix(3), titled: false, grouped: true)
         }
     }
 
@@ -648,7 +617,7 @@ private enum PosterSurface {
 /// A section of Watch Now that Settings can hide. Each one shows until it is switched off, in each profile on its own
 /// (`WatchNowLayout.shows`).
 enum HomeSection: String, CaseIterable, Identifiable {
-    case upNext, continueWatching, pinnedSources, recommendations, favorites, liveTV
+    case upNext, continueWatching, pinnedSources, recommendations, favorites
     var id: String { rawValue }
     /// The sections Watch Now has.
     static var available: [HomeSection] { allCases }
@@ -661,7 +630,6 @@ enum HomeSection: String, CaseIterable, Identifiable {
         case .pinnedSources: L10n.text("Pinned Sources")
         case .recommendations: L10n.text("Recommendations")
         case .favorites: L10n.text("Favorites")
-        case .liveTV: L10n.text("Live TV")
         }
     }
     var symbol: String {
@@ -671,7 +639,6 @@ enum HomeSection: String, CaseIterable, Identifiable {
         case .pinnedSources: "pin.fill"
         case .recommendations: "sparkles"
         case .favorites: AppSection.favorites.icon
-        case .liveTV: AppSection.live.icon
         }
     }
     var tint: Color {
@@ -681,34 +648,40 @@ enum HomeSection: String, CaseIterable, Identifiable {
         case .pinnedSources: .purple
         case .recommendations: .orange
         case .favorites: Brand.rose
-        case .liveTV: .red
         }
     }
 }
 
 /// Settings → Watch Now: which sections the page shows, and whether history names a file's size and quality.
 struct WatchNowSettingsView: View {
-    @AppStorage(HistoryFileDetails.key) private var showsFileDetails = false
     var body: some View {
         SettingsPage(title: L10n.text("Watch Now"), symbol: AppSection.home.icon, glassCards: true) {
-            // The rows in order, and the sources whose homes are rows of their own (#3808).
-            WatchNowLayoutGroups()
-            SettingsGroup(title: L10n.text("Playback History"),
-                          footer: L10n.text("Playback History and Continue Watching show the file's size and picture quality beside the episode number, read from the file's name. A name without them shows the episode alone.")) {
-                #if os(tvOS)
-                TVSettingsToggle(title: L10n.text("Show File Size and Quality"), isOn: $showsFileDetails)
-                #else
-                Toggle(isOn: $showsFileDetails) {
-                    FormLabel(symbol: "doc.text.fill", tint: .blue, title: L10n.text("Show File Size and Quality"))
-                }
-                .settingsSwitch()
-                #endif
-            }
-            #if !os(tvOS)
-            FollowAlertsSettingsGroup()
-            #endif
+            WatchNowSettingsContent()
         }
         .watchNowEditing()
+    }
+}
+
+/// The Watch Now rows, shared by its own settings page and the macOS Settings' 点播 category.
+struct WatchNowSettingsContent: View {
+    @AppStorage(HistoryFileDetails.key) private var showsFileDetails = false
+    var body: some View {
+        // The rows in order, and the sources whose homes are rows of their own (#3808).
+        WatchNowLayoutGroups()
+        SettingsGroup(title: L10n.text("Playback History"),
+                      footer: L10n.text("Playback History and Continue Watching show the file's size and picture quality beside the episode number, read from the file's name. A name without them shows the episode alone.")) {
+            #if os(tvOS)
+            TVSettingsToggle(title: L10n.text("Show File Size and Quality"), isOn: $showsFileDetails)
+            #else
+            Toggle(isOn: $showsFileDetails) {
+                FormLabel(symbol: "doc.text.fill", tint: .blue, title: L10n.text("Show File Size and Quality"))
+            }
+            .settingsSwitch()
+            #endif
+        }
+        #if !os(tvOS)
+        FollowAlertsSettingsGroup()
+        #endif
     }
 }
 

@@ -3969,3 +3969,7 @@
 "Unread" = "Unread";
 "%lld feeds could not be refreshed; their saved articles stay." = "%lld feeds could not be refreshed; their saved articles stay.";
 "“%@” could not be refreshed; its saved articles stay." = "“%@” could not be refreshed; its saved articles stay.";
+"Subscriptions, cloud drives, platform sign-ins and live plugins are managed in Settings." = "Subscriptions, cloud drives, platform sign-ins and live plugins are managed in Settings.";
+"Account & Sync" = "Account & Sync";
+"Privacy & Data" = "Privacy & Data";
+"About & Help" = "About & Help";

@@ -15,6 +15,8 @@ struct PhoneTabs: Equatable {
     /// next launch opens the same way (#4117). Recorded by RootView whenever the app leaves the foreground.
     static let ipadTopBarKey = "ipadStartsInTopBar"
     static let barSlots = 4
+    /// Sections that live in Settings now, not in the tab bar or sidebar.
+    static let movedToSettings: Set<AppSection> = [.sites, .history, .favorites, .downloads, .incognito]
     /// iPhone Duo's inner display (regular both ways): its side tab bar has room for seven before More.
     static let wideBarSlots = 7
     /// Whether this screen uses the phone's tab bar (and so More and the tab bar editor). Every iPhone screen
@@ -32,10 +34,10 @@ struct PhoneTabs: Equatable {
     static func slots(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Int {
         horizontal == .regular && vertical == .regular ? wideBarSlots : barSlots
     }
-    static let standard = PhoneTabs(bar: [.home, .discover, .live, .search], more: [.music, .manga, .novels, .sites, .files, .history, .favorites, .downloads, .incognito, .messages, .settings, .rss])
+    static let standard = PhoneTabs(bar: [.home, .discover, .live, .search], more: [.music, .manga, .novels, .files, .messages, .settings, .rss])
     /// The iPad sidebar's order until the viewer arranges it. Messages is left out: only the phone lists it.
     /// RSS (#6035) comes after the sections there were before it, and shows only once a feed is added.
-    static let sidebarStandard: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .search, .sites, .files, .history, .favorites, .downloads, .incognito, .settings, .rss]
+    static let sidebarStandard: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .search, .files, .settings, .rss]
     var bar: [AppSection]
     var more: [AppSection]
     /// The editor saved a bar with fewer sections than its screen had places for, so it keeps that many (#3488):
@@ -52,12 +54,12 @@ struct PhoneTabs: Equatable {
     /// The sections of the iPad's sidebar (iOS 18 and later, full width), in the tab bar editor's order (#427).
     static func sidebar(stored: String, hiding hidden: [AppSection] = []) -> [AppSection] {
         let order = stored.isEmpty ? sidebarStandard : { let tabs = PhoneTabs(stored: stored); return tabs.bar + tabs.more }()
-        return order.filter { $0 != .messages && !hidden.contains($0) }
+        return order.filter { $0 != .messages && !movedToSettings.contains($0) && !hidden.contains($0) }
     }
 
     init(stored: String) {
         let halves = stored.split(separator: "|", omittingEmptySubsequences: false).map {
-            $0.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }.filter { $0 != .more }
+            $0.split(separator: ",").compactMap { AppSection(rawValue: String($0)) }.filter { $0 != .more && !movedToSettings.contains($0) }
         }
         guard halves.count == 2, !halves[0].isEmpty else { self = .standard; return }
         let trimmed = stored.split(separator: "|").first?.split(separator: ",").last.map(String.init) == AppSection.more.rawValue
@@ -83,7 +85,7 @@ struct PhoneTabs: Equatable {
     /// A full bar fills every place: opening iPhone Duo moves the top of More into its wider side bar, and closing
     /// it moves them back.
     func arranged(slots: Int, hiding hidden: [AppSection] = []) -> PhoneTabs {
-        let all = (bar + more).filter { !hidden.contains($0) }
+        let all = (bar + more).filter { !movedToSettings.contains($0) && !hidden.contains($0) }
         let places = bar.count < Self.barSlots || trimmed ? min(bar.count, slots) : slots
         return PhoneTabs(bar: Array(all.prefix(places)), more: Array(all.dropFirst(places)))
     }

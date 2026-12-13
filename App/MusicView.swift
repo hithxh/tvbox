@@ -199,19 +199,6 @@ struct MusicView: View {
         // The shelves load the first time the page shows with nothing searched, not at launch.
         .task(id: search.query.isEmpty) { if search.query.isEmpty { await store.musicBrowse.load() } }
         .tabTitle(L10n.text("Music"))
-        #if !os(tvOS)
-        .toolbar {
-            // Player Style is a row of Music Settings, not a button here too: one way in (#5218).
-            // primaryAction, as Discover's: the Assistant's sparkles (AssistantEntry) then come first.
-            ToolbarItemGroup(placement: .primaryAction) {
-                RouteLink { MusicPlaylistImportView() } label: { Image(systemName: "square.and.arrow.down") }
-                    .accessibilityLabel(MusicPlaylistImportView.title)
-                    .help(MusicPlaylistImportView.title)
-                Button { showsSettings = true } label: { Image(systemName: "slider.horizontal.3") }
-                    .accessibilityLabel(L10n.text("Music Settings"))
-            }
-        }
-        #endif
         #if os(tvOS)
         .fullScreenCover(isPresented: $showsSettings) { MusicSettingsView() }
         #else

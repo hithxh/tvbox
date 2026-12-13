@@ -176,9 +176,6 @@ enum HistoryMetrics {
     #else
     static let card: CGFloat = 120
     #endif
-    /// Continue Watching on Watch Now: 16:9 cards twice as wide. The History page keeps portrait covers.
-    static let landscapeCard = card * 2
-    static let landscapeShape: CGFloat = 16.0 / 9.0
 }
 
 enum HistoryFormat {

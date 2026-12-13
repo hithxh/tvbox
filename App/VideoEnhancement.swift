@@ -1398,11 +1398,16 @@ private final class EnhancementPipeline: EnhancementEngine, @unchecked Sendable 
     /// (crash report e8d4f2a2b133). The Objective-C methods are asked for by selector instead, once; 0 means unsupported.
     private static let interpolationLimit: (side: Int, pixels: Int)? = {
         guard #available(macOS 27, iOS 27, tvOS 27, *) else { return nil }
+        #if swift(>=6.3)
         let type = VTLowLatencyFrameInterpolationConfiguration.self
         guard type.responds(to: #selector(VTLowLatencyFrameInterpolationConfiguration.__maximumDimension(forSpatialScaleFactor:))),
               type.responds(to: #selector(VTLowLatencyFrameInterpolationConfiguration.__maximumPixelCount(forSpatialScaleFactor:)))
         else { return nil }
         return (type.__maximumDimension(forSpatialScaleFactor: 1), type.__maximumPixelCount(forSpatialScaleFactor: 1))
+        #else
+        // Xcode 26.2's SDK predates these declarations; use the conservative 720p limit.
+        return nil
+        #endif
     }()
 
     private static func isHDR(_ buffer: CVPixelBuffer) -> Bool {

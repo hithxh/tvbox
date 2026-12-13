@@ -47,7 +47,6 @@ struct AccountView: View {
                 #endif
                 feedbackSection(account)
                 contributeSection(account)
-                if accounts.proAvailable, account.supporter?.paid == true { supporterSection(account) }
                 if let social = account.social { sharingSection(social) }
                 if accounts.telegramLogin != nil { telegramSection } else { methodsSection(account) }
                 endSection

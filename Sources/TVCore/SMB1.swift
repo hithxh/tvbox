@@ -644,22 +644,33 @@ enum NTLMCrypto {
         withUnsafeBytes(of: bits.littleEndian) { message.append(contentsOf: $0) }
         var a: UInt32 = 0x6745_2301, b: UInt32 = 0xEFCD_AB89, c: UInt32 = 0x98BA_DCFE, d: UInt32 = 0x1032_5476
         func rotate(_ x: UInt32, _ n: UInt32) -> UInt32 { x << n | x >> (32 - n) }
+        let s1: [UInt32] = [3, 7, 11, 19]
+        let s2: [UInt32] = [3, 5, 9, 13]
+        let s3: [UInt32] = [3, 9, 11, 15]
+        let order: [Int] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
         for chunk in stride(from: 0, to: message.count, by: 64) {
-            let x = (0..<16).map { k in (0..<4).reduce(UInt32(0)) { $0 | UInt32(message[chunk + k * 4 + $1]) << (8 * UInt32($1)) } }
+            var x = [UInt32](repeating: 0, count: 16)
+            for k in 0..<16 {
+                var word: UInt32 = 0
+                for byte in 0..<4 {
+                    word |= UInt32(message[chunk + k * 4 + byte]) << (8 * UInt32(byte))
+                }
+                x[k] = word
+            }
             let (aa, bb, cc, dd) = (a, b, c, d)
             for k in 0..<16 {
                 let f = (b & c) | (~b & d)
-                let t = rotate(a &+ f &+ x[k], [3, 7, 11, 19][k % 4])
+                let t = rotate(a &+ f &+ x[k], s1[k % 4])
                 (a, b, c, d) = (d, t, b, c)
             }
             for k in 0..<16 {
                 let g = (b & c) | (b & d) | (c & d)
-                let t = rotate(a &+ g &+ x[(k % 4) * 4 + k / 4] &+ 0x5A82_7999, [3, 5, 9, 13][k % 4])
+                let t = rotate(a &+ g &+ x[(k % 4) * 4 + k / 4] &+ 0x5A82_7999, s2[k % 4])
                 (a, b, c, d) = (d, t, b, c)
             }
             for k in 0..<16 {
                 let h = b ^ c ^ d
-                let t = rotate(a &+ h &+ x[[0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15][k]] &+ 0x6ED9_EBA1, [3, 9, 11, 15][k % 4])
+                let t = rotate(a &+ h &+ x[order[k]] &+ 0x6ED9_EBA1, s3[k % 4])
                 (a, b, c, d) = (d, t, b, c)
             }
             a = a &+ aa; b = b &+ bb; c = c &+ cc; d = d &+ dd

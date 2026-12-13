@@ -329,12 +329,6 @@ struct DiscoverView: View {
                     .accessibilityIdentifier("discover.hero.audience")
                 }
             }
-            // Also at the foot of the page; up here it is found without scrolling to the end (#3663).
-            ToolbarItem(placement: .primaryAction) {
-                Button { editing = true } label: { Image(systemName: "slider.horizontal.3") }
-                    .accessibilityLabel(L10n.text("Edit Layout"))
-                    .accessibilityIdentifier("discover.editLayout")
-            }
             ToolbarItem(placement: .primaryAction) {
                 Button { searchShown = true } label: { Image(systemName: "text.magnifyingglass") }
                     .accessibilityLabel(L10n.text("Search Catalog"))
@@ -1422,18 +1416,26 @@ private struct DiscoverHeroLogo: View {
 private struct DiscoverHero: View {
     let item: TMDBCatalog.Item
     let details: TMDBMatch.Details?
+
+    private var logoID: String { "\(item.key)-\(details?.logo?.absoluteString ?? "text")" }
+    private var subtitle: String {
+        let genres: String = details?.genres.prefix(2).joined(separator: " / ") ?? item.genreNames
+        let date: String = details?.date ?? item.year.map(String.init) ?? ""
+        return [genres, date].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    private var overview: String { "「\(item.displayName)」" + item.displayOverview }
+
     var body: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
                 DiscoverHeroLogo(item: item, logo: details?.logo)
-                    .id("\(item.key)-\(details?.logo?.absoluteString ?? "text")")
+                    .id(logoID)
                 .frame(width: proxy.size.width * 0.8, height: 145, alignment: .bottom)
                 .padding(.bottom, 15)
-                Text([details?.genres.prefix(2).joined(separator: " / ") ?? item.genreNames,
-                      details?.date ?? item.year.map(String.init) ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                Text(subtitle)
                     .font(.system(size: 14)).lineLimit(1).frame(height: 17)
-                Text("「\(item.displayName)」" + item.displayOverview)
+                Text(overview)
                     .font(.system(size: 12)).lineLimit(2).multilineTextAlignment(.center)
                     .frame(height: 34, alignment: .top).padding(.top, 5)
                 CatalogRatings(item: item.addingRatings(details?.ratings), size: 14, onPicture: true).frame(height: 24).padding(.top, 6)
@@ -2339,6 +2341,31 @@ private struct DoubanTitleView: View {
         }
         .background { DiscoverCanvas(poster: item.cover) }
         .foregroundStyle(.white).preferredColorScheme(.dark)
+    }
+}
+
+/// Settings › Discover Layout: the same editor Discover's own Edit Layout shows.
+struct DiscoverLayoutSettingsView: View {
+    @StoredSetting("discover.hiddenSections") private var hiddenSections = ""
+    @StoredSetting("discover.sectionOrder") private var sectionOrder = ""
+    @StoredSetting("discover.doubanShown") private var doubanShown = TMDBMatch.language.hasPrefix("zh")
+
+    private func visible(_ section: DiscoverSection) -> Bool {
+        section == .douban ? doubanShown : !hiddenSections.split(separator: ",").contains(Substring(section.rawValue))
+    }
+
+    private func shown(_ section: DiscoverSection) -> Binding<Bool> {
+        Binding(get: { visible(section) }, set: { shown in
+            if section == .douban { doubanShown = shown; return }
+            var hidden = Set(hiddenSections.split(separator: ",").map(String.init))
+            if shown { hidden.remove(section.rawValue) } else { hidden.insert(section.rawValue) }
+            hiddenSections = hidden.sorted().joined(separator: ",")
+        })
+    }
+
+    var body: some View {
+        DiscoverLayoutEditor(order: $sectionOrder, shown: shown)
+            .navigationTitle(L10n.text("Discover Layout"))
     }
 }
 

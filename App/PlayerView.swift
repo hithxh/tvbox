@@ -77,11 +77,17 @@ private struct PictureFrame: SwiftUI.Layout {
 
 struct PlaybackView: View {
     let channel: Channel
+    /// Set when the player is embedded in the app rather than presented; closing calls this.
+    var onClose: (() -> Void)? = nil
     #if os(iOS)
     /// Set when the player is the top of an iPhone watch page rather than a screen of its own.
     var watch: WatchPlayback? = nil
     #endif
     @Environment(\.dismiss) private var dismiss
+
+    private func closePlayer() {
+        if let onClose { onClose() } else { dismiss() }
+    }
     @Environment(Store.self) private var store
     #if os(iOS)
     @State private var session: PlaybackSession
@@ -90,9 +96,10 @@ struct PlaybackView: View {
 
     /// A video still playing in Picture in Picture after its player closed, or handed off across an iPhone Duo fold
     /// transition (#1967, #2103), comes back to the new player as it is.
-    init(channel: Channel, watch: WatchPlayback? = nil) {
+    init(channel: Channel, watch: WatchPlayback? = nil, onClose: (() -> Void)? = nil) {
         self.channel = channel
         self.watch = watch
+        self.onClose = onClose
         let parked = FloatingPlayback.shared.parked(for: channel)
         let handedOff = parked == nil ? PlaybackHandoff.shared.peek(for: channel) : nil
         _session = State(initialValue: parked?.session ?? handedOff?.session ?? PlaybackSession())
@@ -117,6 +124,8 @@ struct PlaybackView: View {
     @State private var showsSubtitleSettings = false
     @State private var showsEpisodes = false
     @State private var showsChannels = false
+    /// The Mac's right-click menu: Skip Intro / Outro times.
+    @State private var showsSkipTimes = false
     /// The live channel's program guide (#4170).
     @State private var showsGuide = false
     #if os(iOS)
@@ -145,6 +154,11 @@ struct PlaybackView: View {
     @State private var asksSubtitleAddress = false
     @State private var searchesSubtitles = false
     @State private var subtitleSlot = ExternalSubtitles.Slot.primary
+    /// Arrow keys, Space and M, for the in-window player: AVPlayerView's own controls have no key handling.
+    @State private var playerKeyboard = PlaybackKeyboard()
+    @State private var playerKeyMonitor: Any?
+    @State private var playerKeyHold: Task<Void, Never>?
+    @State private var keyboardBoosting = false
     #endif
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -205,7 +219,7 @@ struct PlaybackView: View {
                                  markSkip: { session.markSkip(intro: $0) },
                                  onlineSkips: session.looksUpSkipsOnline, setOnlineSkips: { session.looksUpSkipsOnline = $0 },
                                  chapters: session.chapters,
-                                 exitWhileWaiting: session.showsPicture ? nil : { dismiss() }, backPressed: pressedBack,
+                                 exitWhileWaiting: session.showsPicture ? nil : { closePlayer() }, backPressed: pressedBack,
                                  episodes: episodeChoices, channels: channelChoices,
                                  lines: session.lines.indices.map { L10n.text("Line %@", "\($0 + 1)") }, line: session.line,
                                  chooseLine: { session.choose(line: $0) }, transportBar: transportBar,
@@ -222,7 +236,7 @@ struct PlaybackView: View {
             // Until the picture starts, AVKit's player keeps the Back press to itself, so a stream that never
             // loads (a dead live channel) left no way out but quitting the app. This takes focus and closes instead.
             if session.error == nil && !session.showsPicture {
-                Color.clear.loadingFocus(takeFocus: true) { dismiss() }
+                Color.clear.loadingFocus(takeFocus: true) { closePlayer() }
                     .accessibilityIdentifier("player.waiting")
             }
             // In the title-safe corner, over the picture and clear of the transport bar; with the transport bar, so
@@ -259,7 +273,9 @@ struct PlaybackView: View {
             #else
             NativePlayerView(player: session.player, comments: session.danmaku, showsDanmaku: $showsDanmaku, opacity: session.danmakuOpacity, revision: session.danmakuRevision,
                              subtitles: session.subtitles).ignoresSafeArea()
-            chrome.opacity(chromeVisible ? 1 : 0).allowsHitTesting(chromeVisible)
+                // Everything the old top bar held, one right-click away; the picture itself stays clear.
+                .contextMenu { macPlayerMenu }
+            chrome
             #endif
             status
             #if !os(tvOS)
@@ -316,6 +332,11 @@ struct PlaybackView: View {
         .persistentSystemOverlays(playerLayout != .inline && !chromeVisible ? .hidden : .automatic)
         #else
         .preferredColorScheme(.dark)
+        #endif
+        #if os(macOS)
+        // AVPlayerView's floating controls take the pointer; the keys are the player's own, as in its former window.
+        .onAppear { installPlayerKeyboard() }
+        .onDisappear { removePlayerKeyboard() }
         #endif
         // Translated subtitles are translated here, where Translation can ask to download a language.
         .subtitleTranslation()
@@ -388,7 +409,7 @@ struct PlaybackView: View {
             if let watch {
                 if watch.fullScreen { watch.toggleFullScreen(false) }
             } else {
-                dismiss()
+                closePlayer()
             }
         }
         // Automatic Picture in Picture started when leaving the app: returning to Yingxia (e.g. via the home bar,
@@ -419,7 +440,7 @@ struct PlaybackView: View {
             let delay = UserDefaults.standard.double(forKey: "qaClosePlayer")
             guard delay > 0 else { return }
             try? await Task.sleep(for: .seconds(delay))
-            if !Task.isCancelled { dismiss() }
+            if !Task.isCancelled { closePlayer() }
         }
         #endif
         #if os(iOS)
@@ -503,7 +524,7 @@ struct PlaybackView: View {
     /// panel never gets here: AVKit takes those itself. Before the picture starts it always closes: there is nothing
     /// to lose yet, and a wait whose transport bar took focus from `exitWhileWaiting` must still be left with Back.
     private func pressedBack() {
-        if !holdsBack() { dismiss() }
+        if !holdsBack() { closePlayer() }
     }
 
     /// Whether this Back only arms the next.
@@ -584,130 +605,184 @@ struct PlaybackView: View {
     #if !os(tvOS)
     #if os(macOS)
     private var chrome: some View {
-        // One row when it fits: a long title truncates, and only when the buttons leave no room for any do they get
-        // a row of their own. (One copy of each view: ViewThatFits with a candidate per title width built every glass
-        // button many times over and stalled the main thread past the watchdog.) The iPhone and iPad player draws its
-        // own (MobilePlayerView).
-        ChromeRow { chromeTitle; chromeButtons; chromeClose }
-            .padding(16)
-            .frame(maxHeight: .infinity, alignment: .top)
-            .playerControlsStyle()
-        .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles, slot: subtitleSlot)
-        .playerEpisodesSheet(isPresented: $showsEpisodes, channel: channel)
-        .playerChannelsSheet(isPresented: $showsChannels, channel: channel, session: session)
-        .playerGuideSheet(isPresented: $showsGuide, channel: channel, session: session)
-        .sheet(isPresented: $showsDanmakuList) {
-            DanmakuListView(player: session.player, comments: session.danmaku) { showsDanmakuList = false }
-                .danmakuListPresentation()
-        }
-        .sheet(isPresented: $showsDanmakuSettings) {
-            CatalogDanmakuSettingsView(model: session.catalogDanmaku, channelName: channel.name).playerSheet()
-        }
-        .sheet(isPresented: $showsSubtitleSettings) { SubtitleSettingsSheet() }
+        // The picture is the interface: the player's own bar along its foot, and a right-click menu for everything
+        // else, so nothing floats over the top of the video. This view carries only the sheets, on a view that
+        // stays while the picture is redrawn.
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .background { escapeToClose }
+            .subtitleImport(files: $importsSubtitleFile, address: $asksSubtitleAddress, search: $searchesSubtitles, subtitles: session.externalSubtitles, slot: subtitleSlot)
+            .playerEpisodesSheet(isPresented: $showsEpisodes, channel: channel)
+            .playerChannelsSheet(isPresented: $showsChannels, channel: channel, session: session)
+            .playerGuideSheet(isPresented: $showsGuide, channel: channel, session: session)
+            .sheet(isPresented: $showsDanmakuList) {
+                DanmakuListView(player: session.player, comments: session.danmaku) { showsDanmakuList = false }
+                    .danmakuListPresentation()
+            }
+            .sheet(isPresented: $showsDanmakuSettings) {
+                CatalogDanmakuSettingsView(model: session.catalogDanmaku, channelName: channel.name).playerSheet()
+            }
+            .sheet(isPresented: $showsSubtitleSettings) { SubtitleSettingsSheet() }
+            .sheet(isPresented: $showsSkipTimes) {
+                EpisodeSkipSettingsView(session: session).playerSheet().environment(store)
+            }
     }
 
-    private var chromeTitle: some View {
-        Text(channel.name).font(.headline).lineLimit(1)
-            .padding(.horizontal, 18).padding(.vertical, 11)
-            .playerSurface(.regular, in: Capsule())
-    }
-
-    private var chromeButtons: some View {
-        HStack(spacing: 2) {
-            if let previous = store.step(back: true, from: channel, session: session) {
-                Button { previous.go() } label: {
-                    Image(systemName: "backward.end.fill").font(.headline).frame(width: 22, height: 22)
-                }
-                .chromeButton()
+    /// What the player's top bar used to carry, on a right-click over the picture: the episodes, moving between
+    /// them, the lines, the quality, the sound tracks, the subtitles and the comments.
+    @ViewBuilder private var macPlayerMenu: some View {
+        if PlayerEpisodesSheet.offered(for: channel, in: store) {
+            Button { showsEpisodes = true } label: { Label(L10n.text("Episodes…"), systemImage: PlayerEpisodesSheet.symbol) }
+        }
+        if let previous = store.step(back: true, from: channel, session: session) {
+            Button { previous.go() } label: { Label(previous.title(back: true), systemImage: "backward.end.fill") }
                 .disabled(previous.busy)
-                .accessibilityLabel(previous.title(back: true)).help(previous.name)
-            }
-            if let next = store.step(back: false, from: channel, session: session) {
-                Button { next.go() } label: {
-                    Image(systemName: "forward.end.fill").font(.headline).frame(width: 22, height: 22)
-                }
-                .chromeButton()
-                .disabled(next.busy)
-                .accessibilityLabel(next.title(back: false)).help(next.name)
-            }
-            PlayerEpisodesButton(channel: channel, isPresented: $showsEpisodes) {
-                Image(systemName: PlayerEpisodesSheet.symbol).font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            PlayerChannelsButton(channel: channel, session: session, isPresented: $showsChannels) {
-                Image(systemName: PlayerChannelsSheet.symbol).font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            PlayerGuideButton(channel: channel, isPresented: $showsGuide) {
-                Image(systemName: PlayerGuideSheet.symbol).font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            PlayerBackToLiveButton(channel: channel) {
-                Image(systemName: "dot.radiowaves.left.and.right").font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            CatalogPlaybackActions(channel: channel, session: session, offersSkip: true)
-            if PlayerQualityItems.offered(channel, session) {
-                Menu {
-                    PlayerQualityItems(channel: channel, session: session)
-                } label: {
-                    Image(systemName: "sparkles.tv").font(.headline).frame(width: 22, height: 22)
-                }
-                .chromeButton()
-                .accessibilityLabel(L10n.text("Quality"))
-            }
-            // A file whose sound tracks AVKit's own menu can't offer (#428).
-            if session.audioChoices.count > 1 {
-                Menu {
-                    Picker(L10n.text("Audio"), selection: Binding(get: { session.audioChoice }, set: { if let id = $0 { session.chooseAudio(id) } })) {
-                        ForEach(session.audioChoices) { Text($0.label).tag(Optional($0.id)) }
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Image(systemName: "speaker.wave.2").font(.headline).frame(width: 22, height: 22)
-                }
-                .chromeButton()
-                .accessibilityLabel(L10n.text("Audio"))
-            }
-            // Individual embedded tracks as well as subtitle files beside the video.
-            Menu {
-                MacSubtitleFiles(session: session, addFile: { subtitleSlot = $0; importsSubtitleFile = true },
-                                 addAddress: { subtitleSlot = $0; asksSubtitleAddress = true },
-                                 searchOnline: { subtitleSlot = $0; searchesSubtitles = true })
-                Divider()
-                Button(L10n.text("Subtitle Settings")) { showsSubtitleSettings = true }
-            } label: {
-                Image(systemName: session.externalSubtitles.selected == nil ? "captions.bubble" : "captions.bubble.fill").font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            .accessibilityLabel(L10n.text("Subtitles"))
-            // Settings stay reachable before comments load, including when automatic matching found none.
-            Menu {
-                Toggle(isOn: $showsDanmaku) { Label(L10n.text("Show Danmaku"), systemImage: "text.bubble") }
-                Picker(selection: $danmakuArea) {
-                    ForEach(DanmakuArea.allCases, id: \.self) { Text($0.title).tag($0) }
-                } label: { Label(L10n.text("Danmaku Area"), systemImage: "rectangle.tophalf.inset.filled") }
-                .pickerStyle(.menu)
-                DanmakuStylePickers(model: session.catalogDanmaku)
-                Button(L10n.text("Danmaku Settings…")) { showsDanmakuSettings = true }
-                Button { showsDanmakuList = true } label: { Label(L10n.text("Danmaku List"), systemImage: "list.bullet.rectangle") }
-                    .disabled(session.danmaku.isEmpty)
-            } label: {
-                Image(systemName: DanmakuPreference.symbol).font(.headline).frame(width: 22, height: 22)
-            }
-            .chromeButton()
-            .accessibilityLabel(L10n.text("Danmaku"))
         }
-        .chromeGroup(inset: 3)
+        if let next = store.step(back: false, from: channel, session: session) {
+            Button { next.go() } label: { Label(next.title(back: false), systemImage: "forward.end.fill") }
+                .disabled(next.busy)
+        }
+        PlayerChannelsButton(channel: channel, session: session, isPresented: $showsChannels) {
+            Label(L10n.text("Channel List"), systemImage: PlayerChannelsSheet.symbol)
+        }
+        PlayerGuideButton(channel: channel, isPresented: $showsGuide) {
+            Label(L10n.text("Program Guide"), systemImage: PlayerGuideSheet.symbol)
+        }
+        PlayerBackToLiveButton(channel: channel) {
+            Label(L10n.text("Back to Live"), systemImage: "dot.radiowaves.left.and.right")
+        }
+        Divider()
+        CatalogPlaybackItems(channel: channel, session: session) {
+            SkipTimesMenuButton(session: session) { showsSkipTimes = true }
+            Toggle(L10n.text("Look Up Intro and Outro Times Online"), isOn: Binding(get: { session.looksUpSkipsOnline }, set: { session.looksUpSkipsOnline = $0 }))
+        }
+        if PlayerQualityItems.offered(channel, session) {
+            Menu {
+                PlayerQualityItems(channel: channel, session: session)
+            } label: { Label(L10n.text("Quality"), systemImage: "sparkles.tv") }
+        }
+        // A file whose sound tracks AVKit's own menu can't offer (#428).
+        if session.audioChoices.count > 1 {
+            Menu {
+                Picker(L10n.text("Audio"), selection: Binding(get: { session.audioChoice }, set: { if let id = $0 { session.chooseAudio(id) } })) {
+                    ForEach(session.audioChoices) { Text($0.label).tag(Optional($0.id)) }
+                }
+                .pickerStyle(.inline)
+            } label: { Label(L10n.text("Audio"), systemImage: "speaker.wave.2") }
+        }
+        // Individual embedded tracks as well as subtitle files beside the video.
+        Menu {
+            MacSubtitleFiles(session: session, addFile: { subtitleSlot = $0; importsSubtitleFile = true },
+                             addAddress: { subtitleSlot = $0; asksSubtitleAddress = true },
+                             searchOnline: { subtitleSlot = $0; searchesSubtitles = true })
+            Divider()
+            Button(L10n.text("Subtitle Settings")) { showsSubtitleSettings = true }
+        } label: {
+            Label(L10n.text("Subtitles"), systemImage: session.externalSubtitles.selected == nil ? "captions.bubble" : "captions.bubble.fill")
+        }
+        // Settings stay reachable before comments load, including when automatic matching found none.
+        Menu {
+            Toggle(isOn: $showsDanmaku) { Label(L10n.text("Show Danmaku"), systemImage: "text.bubble") }
+            Picker(selection: $danmakuArea) {
+                ForEach(DanmakuArea.allCases, id: \.self) { Text($0.title).tag($0) }
+            } label: { Label(L10n.text("Danmaku Area"), systemImage: "rectangle.tophalf.inset.filled") }
+            .pickerStyle(.menu)
+            DanmakuStylePickers(model: session.catalogDanmaku)
+            Button(L10n.text("Danmaku Settings…")) { showsDanmakuSettings = true }
+            Button { showsDanmakuList = true } label: { Label(L10n.text("Danmaku List"), systemImage: "list.bullet.rectangle") }
+                .disabled(session.danmaku.isEmpty)
+        } label: { Label(L10n.text("Danmaku"), systemImage: DanmakuPreference.symbol) }
     }
 
-    private var chromeClose: some View {
-        Button { dismiss() } label: { Image(systemName: "xmark").font(.headline).frame(width: 22, height: 22) }
-            .chromeButton()
-            .accessibilityLabel(L10n.text("Close"))
-            .accessibilityIdentifier("player.close")
+    #if os(macOS)
+    /// Esc leaves the player, as it did when Close was a button in the top bar; the window's red button does too.
+    private var escapeToClose: some View {
+        Button(L10n.text("Close")) { closePlayer() }
             .keyboardShortcut(.cancelAction)
+            .hidden()
     }
+
+    // MARK: Keys for the in-window player
+
+    private func installPlayerKeyboard() {
+        guard playerKeyMonitor == nil else { return }
+        playerKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .leftMouseDown]) { event in
+            if handlePlayerDoubleClick(event) { return nil }
+            return handlePlayerKey(event) ? nil : event
+        }
+    }
+
+    /// A double-click on the picture goes full screen and back, as the player's own window did before AVKit's
+    /// controls took the picture over. Only the main window, so a sheet's double-clicks stay its own.
+    private func handlePlayerDoubleClick(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, event.clickCount == 2, event.window?.isMainWindow == true else { return false }
+        event.window?.toggleFullScreen(nil)
+        return true
+    }
+
+    private func removePlayerKeyboard() {
+        if let playerKeyMonitor { NSEvent.removeMonitor(playerKeyMonitor) }
+        playerKeyMonitor = nil
+        playerKeyHold?.cancel(); playerKeyHold = nil
+        if keyboardBoosting { keyboardBoosting = false; session.setBoost(nil) }
+    }
+
+    /// Left and right seek ten seconds (sixty with Shift), held right plays faster, up and down set the volume,
+    /// Space plays or pauses and M mutes: what the player's former window did with the same keys.
+    private func handlePlayerKey(_ event: NSEvent) -> Bool {
+        guard event.window != nil, NSApp.keyWindow === event.window,
+              !(event.window?.firstResponder is NSTextView),
+              event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        let key: PlaybackKeyboard.Key
+        switch event.keyCode {
+        case 49: key = .space
+        case 123: key = .left
+        case 124: key = .right
+        case 125: key = .down
+        case 126: key = .up
+        default:
+            guard event.charactersIgnoringModifiers?.lowercased() == "m" else { return false }
+            key = .mute
+        }
+        let phase: PlaybackKeyboard.Phase = event.type == .keyUp ? .up : (event.isARepeat ? .repeated : .down)
+        runPlayerKeyboard(playerKeyboard.handle(key, phase: phase, shift: event.modifierFlags.contains(.shift)))
+        return true
+    }
+
+    private func runPlayerKeyboard(_ actions: [PlaybackKeyboard.Action]) {
+        for action in actions {
+            switch action {
+            case .playPause:
+                session.togglePlayback()
+            case .seek(let seconds):
+                session.skip(seconds)
+            case .mute:
+                session.player.isMuted.toggle()
+            case .waitForHold:
+                playerKeyHold?.cancel()
+                playerKeyHold = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(KeyHold.delay))
+                    guard !Task.isCancelled else { return }
+                    runPlayerKeyboard(playerKeyboard.held())
+                }
+            case .beginBoost:
+                guard !keyboardBoosting else { continue }
+                keyboardBoosting = true
+                let chosen = (UserDefaults.standard.object(forKey: SpeedBoost.key) as? Double)
+                    .flatMap { SpeedBoost.isOn($0) ? $0 : nil }
+                session.setBoost(Float(SpeedBoost(rate: chosen ?? SpeedBoost.standard).rate))
+            case .endBoost:
+                if keyboardBoosting { keyboardBoosting = false; session.setBoost(nil) }
+            case .volume(let delta):
+                let next = PlaybackKeyboard.adjustedVolume(current: session.player.volume, muted: session.player.isMuted,
+                                                           delta: Float(delta))
+                if session.player.isMuted, !next.muted { session.player.isMuted = false }
+                session.player.volume = next.volume
+            }
+        }
+    }
+    #endif
     #endif
 
     private func poke() {
@@ -797,7 +872,7 @@ struct PlaybackView: View {
 
     /// Back: closes the player; on a watch page, leaves Full Screen, or the page.
     private func exit() {
-        guard let watch else { return dismiss() }
+        guard let watch else { return closePlayer() }
         if watch.fullScreen { toggleFullScreen() } else { watch.leave() }
     }
 
@@ -857,7 +932,7 @@ struct PlaybackView: View {
                                   retry: { retryCatalogPlayback(session, channel: channel, store: store) },
                                   switchLine: switchLineAction,
                                   next: store.step(back: false, from: channel, session: session),
-                                  goBack: { dismiss() })
+                                  goBack: { closePlayer() })
             #elseif os(iOS)
             if playerLayout == .inline {
                 // At the top of a watch page: the same words, small, and Try Again / Switch Line; the page has Back.
@@ -945,17 +1020,14 @@ struct PlaybackView: View {
             ErrorState(title: L10n.text("Can't play this right now"), message: error, details: session.errorDetails ?? "", symbol: session.errorSymbol,
                        retry: { retryCatalogPlayback(session, channel: channel, store: store) },
                        alternate: switchLineAction.map { (L10n.text("Switch Line"), "arrow.triangle.2.circlepath", $0) },
-                       next: nextAction, goBack: { dismiss() }, backTitle: L10n.text("Close"))
+                       next: nextAction, goBack: { closePlayer() }, backTitle: L10n.text("Close"))
                 .padding(30).frame(maxWidth: 480)
                 .playerSurface(.regular, in: RoundedRectangle(cornerRadius: 30, style: .continuous), backed: true).padding(30)
             #endif
         } else if session.loading || session.buffering {
             #if os(macOS)
-            // Top of the frame, clear of the transport bar. Seeks stall briefly; only longer waits show.
-            LoadingCard(appearAfter: session.loading ? 0 : 1.5, maxWidth: LoadingCard.compact, breathing: true) { session.loadingProgress }
-                .padding(.horizontal, 24).padding(.top, 48)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
+            // As AVKit's player: the wait is AVPlayerView's own, shown in its controls; the picture adds nothing.
+            EmptyView()
             #endif
         }
     }
@@ -1012,63 +1084,6 @@ extension PlaybackWaitContent {
         }
     }
 }
-
-#if !os(tvOS)
-/// The player's title bar: the title, the buttons and Close share one row, the title truncating to leave the others
-/// their width; when that would leave the title less than `minimumTitle`, the buttons and Close take a row of their
-/// own, right-aligned.
-private struct ChromeRow: SwiftUI.Layout {
-    var spacing: CGFloat = 12
-    var rowSpacing: CGFloat = 10
-    /// Between the buttons and Close, as between the buttons themselves.
-    var buttonSpacing: CGFloat = 10
-    var minimumTitle: CGFloat = 110
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout ()) -> CGSize {
-        guard subviews.count == 3 else { return .zero }
-        let buttons = subviews[1].sizeThatFits(.unspecified), close = subviews[2].sizeThatFits(.unspecified)
-        let tail = tailSize(buttons, close)
-        let width = proposal.width ?? subviews[0].sizeThatFits(.unspecified).width + spacing + tail.width
-        if let room = titleRoom(width, tail: tail) {
-            let title = subviews[0].sizeThatFits(ProposedViewSize(width: room, height: nil))
-            return CGSize(width: width, height: max(title.height, tail.height))
-        }
-        let title = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
-        return CGSize(width: width, height: title.height + rowSpacing + tail.height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: LayoutSubviews, cache: inout ()) {
-        guard subviews.count == 3 else { return }
-        let buttons = subviews[1].sizeThatFits(.unspecified), close = subviews[2].sizeThatFits(.unspecified)
-        let tail = tailSize(buttons, close)
-        if let room = titleRoom(bounds.width, tail: tail) {
-            let title = subviews[0].sizeThatFits(ProposedViewSize(width: room, height: nil))
-            let row = max(title.height, tail.height)
-            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + (row - title.height) / 2), proposal: ProposedViewSize(width: room, height: title.height))
-            placeTail(buttons, close, right: bounds.maxX, middle: bounds.minY + row / 2, subviews)
-            return
-        }
-        let title = subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: title.height))
-        placeTail(buttons, close, right: bounds.maxX, middle: bounds.minY + title.height + rowSpacing + tail.height / 2, subviews)
-    }
-
-    /// The buttons and Close side by side.
-    private func tailSize(_ buttons: CGSize, _ close: CGSize) -> CGSize {
-        CGSize(width: buttons.width + (buttons.width > 0 ? buttonSpacing : 0) + close.width, height: max(buttons.height, close.height))
-    }
-
-    private func placeTail(_ buttons: CGSize, _ close: CGSize, right: CGFloat, middle: CGFloat, _ subviews: LayoutSubviews) {
-        subviews[2].place(at: CGPoint(x: right - close.width, y: middle - close.height / 2), proposal: .unspecified)
-        subviews[1].place(at: CGPoint(x: right - close.width - buttonSpacing - buttons.width, y: middle - buttons.height / 2), proposal: .unspecified)
-    }
-
-    private func titleRoom(_ width: CGFloat, tail: CGSize) -> CGFloat? {
-        let room = width - tail.width - spacing
-        return room >= minimumTitle ? room : nil
-    }
-}
-#endif
 
 #if os(tvOS)
 private struct TVPlaybackFailureView: View {
@@ -4670,7 +4685,7 @@ struct PlayerChaptersView: View {
             var result = Outcome.failed(L10n.text("Couldn't save this frame"))
             if let frame = await Self.frame(of: item, paused: player.rate == 0) {
                 nonisolated(unsafe) let pixels = frame
-                let encoded = await Task.detached(priority: .userInitiated) { Self.encode(pixels) }.value
+                let encoded = await Task.detached(priority: .userInitiated) { @Sendable in Self.encode(pixels) }.value
                 if let encoded { result = await Self.keep(encoded.data, named: Self.fileName(title, at: position, type: encoded.type)) }
             }
             busy = false

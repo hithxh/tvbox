@@ -192,7 +192,13 @@ enum M115 {
     }
 
     static func derive(_ seed: [UInt8], _ size: Int) -> [UInt8] {
-        (0..<size).map { (seed[$0] &+ table[size * $0]) ^ table[size * (size - $0 - 1)] }
+        var result = [UInt8](repeating: 0, count: size)
+        for index in 0..<size {
+            let left = seed[index] &+ table[size * index]
+            let right = table[size * (size - index - 1)]
+            result[index] = left ^ right
+        }
+        return result
     }
 
     /// XOR with `key` repeated, restarting it after the first `count % 4` bytes.

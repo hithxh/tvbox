@@ -3,19 +3,39 @@ import SwiftUI
 import TVCore
 
 /// Catalog-only actions alongside the existing native transport controls. The episodes have their own button
-/// (`PlayerEpisodesButton`, #524).
-struct CatalogPlaybackActions: View {
+/// (`PlayerEpisodesButton`, #524). `extra` adds the player's own settings (quality, audio, subtitles, danmaku) to
+/// the same menu, so the Mac's top bar keeps one button for all of them.
+struct CatalogPlaybackActions<Extra: View>: View {
     let channel: Channel
     let session: PlaybackSession
     /// Skip Intro / Outro here, for the player without a settings menu (the Mac's in-window one).
     var offersSkip = false
+    /// Shown even when there are no catalog items to offer: the Mac's player keeps its settings here.
+    var alwaysShows = false
+    let extra: () -> Extra
     @Environment(Store.self) private var store
     @State private var showsSkip = false
 
+    init(channel: Channel, session: PlaybackSession, offersSkip: Bool = false) where Extra == EmptyView {
+        self.channel = channel
+        self.session = session
+        self.offersSkip = offersSkip
+        self.extra = { EmptyView() }
+    }
+
+    init(channel: Channel, session: PlaybackSession, offersSkip: Bool = false, @ViewBuilder extra: @escaping () -> Extra) {
+        self.channel = channel
+        self.session = session
+        self.offersSkip = offersSkip
+        self.alwaysShows = true
+        self.extra = extra
+    }
+
     var body: some View {
-        // Nothing to offer (a drive's file has no next episode to play on, and no chapters): no empty menu.
-        if channel.historyContext != nil,
-           offersSkip || store.catalog(for: channel) != nil || !session.chapters.isEmpty || store.episodeError != nil {
+        // Nothing to offer (a drive's file has no next episode to play on, and no chapters): no empty menu, unless
+        // this is the Mac's one settings button.
+        if alwaysShows || (channel.historyContext != nil
+                           && (offersSkip || store.catalog(for: channel) != nil || !session.chapters.isEmpty || store.episodeError != nil)) {
             Menu {
                 // The players with a settings menu have Skip Intro / Outro there (#1488); a lone switch here, on with no
                 // times set, skipped nothing and looked broken (#1405).
@@ -25,6 +45,7 @@ struct CatalogPlaybackActions: View {
                         Toggle(L10n.text("Look Up Intro and Outro Times Online"), isOn: Binding(get: { session.looksUpSkipsOnline }, set: { session.looksUpSkipsOnline = $0 }))
                     }
                 }
+                extra()
             } label: {
                 #if os(macOS)
                 Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium))

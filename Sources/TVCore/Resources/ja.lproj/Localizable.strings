@@ -3969,3 +3969,7 @@
 "Unread" = "未読";
 "%lld feeds could not be refreshed; their saved articles stay." = "%lld 件のフィードを更新できませんでした。保存された記事を使い続けます。";
 "“%@” could not be refreshed; its saved articles stay." = "「%@」を更新できませんでした。保存された記事を使い続けます。";
+"Subscriptions, cloud drives, platform sign-ins and live plugins are managed in Settings." = "サブスクリプション、クラウドドライブ、プラットフォームのサインイン、ライブプラグインは設定で管理します。";
+"Account & Sync" = "アカウントと同期";
+"Privacy & Data" = "プライバシーとデータ";
+"About & Help" = "このアプリとヘルプ";

@@ -12,7 +12,7 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
     case incognito = "Incognito"
     var id: String { rawValue }
     /// Pages the app can open on: places one browses from, not Search, Settings or a folded tab (#1673).
-    static let launchChoices: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .sites, .files, .favorites, .downloads, .rss]
+    static let launchChoices: [AppSection] = [.home, .discover, .live, .music, .manga, .novels, .files, .rss]
     /// The raw values are also saved settings and QA arguments, so the offline cache keeps its old one.
     var title: String { self == .downloads ? L10n.text("Offline Cache") : L10n.text(rawValue) }
     /// Where Software Update lives: Settings, or More when Settings is folded into it.
@@ -114,7 +114,7 @@ struct RootView: View {
         // The iPad's sidebar, in the order set in Settings > Edit Tab Bar (#427).
         return PhoneTabs.sidebar(stored: storedTabs, hiding: store.hiddenSections)
         #else
-        let sections = [AppSection.home, .discover, .live, .music, .manga, .novels, .search, .sites, .files, .history, .favorites, .downloads, .incognito, .settings, .rss]
+        let sections = [AppSection.home, .discover, .live, .music, .manga, .novels, .search, .files, .settings, .rss]
             .filter { !store.hiddenSections.contains($0) }
         #if os(tvOS)
         // Where the remote already goes to change section, so the song is one move away from anywhere.
@@ -160,7 +160,7 @@ struct RootView: View {
                     .environment(\.openRoute, RouteOpener { detailPath.append($0) })
                     // A page the assistant opened, for the section on screen.
                     .agentPages(accepts: { $0 == store.section }) { detailPath.append($0) }
-                    .overlay { ThemedTitleBand() }
+                    .overlay { if store.playing == nil { ThemedTitleBand() } }
                     // A two-finger swipe right goes back a page, as in Safari (#1132): the stack has no
                     // such gesture of its own on the Mac. Not while a video or Now Playing is up, where
                     // a sideways swipe scrubs instead.
@@ -173,6 +173,9 @@ struct RootView: View {
             // The assistant's inspector belongs to the window, beside every page: on the detail stack it was only
             // drawn beside the root page, and with it open the stack stopped showing pages pushed past the second.
             .assistantHost()
+            // Over the window, not inside the detail stack: the stack's content starts below the title bar, while
+            // Watch Now's hero reaches the window's top edge. The player covers the whole window the same way.
+            .modifier(PlayerPresentation(playing: $store.playing))
             .onChange(of: store.section) { oldSection, newSection in
                 // Each section keeps its own stack: archive the one on screen and restore the new one.
                 sectionPaths.path(for: oldSection).path = detailPath
@@ -185,10 +188,27 @@ struct RootView: View {
                 if hide { columnsBefore = columns }
                 withAnimation(.smooth(duration: 0.3)) { columns = hide ? .detailOnly : columnsBefore }
             }
+            .onChange(of: store.playing) { _, playing in
+                // A video or live channel fills the window: fold the sidebar away while it plays.
+                if playing != nil {
+                    if !store.hidesSidebar { columnsBefore = columns }
+                    withAnimation(.smooth(duration: 0.3)) { columns = .detailOnly }
+                } else if !store.hidesSidebar {
+                    withAnimation(.smooth(duration: 0.3)) { columns = columnsBefore }
+                }
+            }
             .overlay {
                 if nowPlayingShown { MusicMacNowPlaying().ignoresSafeArea().transition(.move(edge: .bottom)) }
             }
             .background { NowPlayingWindowChrome(active: hidesToolbar, store: store) }
+            .background {
+                PlaybackWindowChrome(active: store.playing != nil, title: store.playing?.name) {
+                    // As the TV app's player window: the red button ends playback rather than closing the app,
+                    // and the page it leaves is Watch Now.
+                    store.playing = nil
+                    store.section = .home
+                }
+            }
             .background { MusicMiniPlayerTrigger() }
             .onChange(of: store.music.presentsPlayer && store.music.track != nil) { _, show in
                 // Hiding the toolbar moves the page under it. The player slides up over the window
@@ -223,7 +243,9 @@ struct RootView: View {
         // doesn't stay over the video and every page after it (#289); where it was stays saved, and
         // Music's Continue Playing picks it up.
         .onChange(of: store.playing) { _, channel in if channel != nil { store.music.stop() } }
+        #if !os(macOS)
         .modifier(PlayerPresentation(playing: $store.playing))
+        #endif
         #if os(tvOS) || os(macOS)
         // What another device sent, while it opens.
         .overlay { PlayOnIncoming().animation(.spring(duration: 0.4), value: PlayOnController.shared.incoming?.title) }
@@ -636,13 +658,135 @@ struct PlayerSlot: Identifiable {
 }
 #endif
 
+#if os(macOS)
+/// A view that only draws: mouse events pass through it to whatever is beneath, the window's buttons included.
+private final class PassthroughView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+/// Hides the window's toolbar and title bar while the in-window player fills it, and restores them after.
+private struct PlaybackWindowChrome: NSViewRepresentable {
+    let active: Bool
+    /// The episode playing, shown beside the window's buttons while the player fills the window.
+    let title: String?
+    /// The red window button ends playback while a video plays, as the TV app's player window's does.
+    let onClose: () -> Void
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let active = active, title = title, coordinator = context.coordinator
+        coordinator.onClose = onClose
+        DispatchQueue.main.async {
+            guard let window = view.window else { return }
+            if active { coordinator.cover(window, title: title) } else { coordinator.uncover(window) }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var onClose: (() -> Void)?
+        private var toolbarWasVisible: Bool?
+        private var titleWas: String?
+        private var titleVisibility: NSWindow.TitleVisibility?
+        private var titlebarWasTransparent: Bool?
+        private var backgroundWas: NSColor?
+        private var separatorWas: NSTitlebarSeparatorStyle?
+        private var appearanceWas: NSAppearance?
+        private var closeTargetWas: AnyObject?
+        private var closeActionWas: Selector?
+        /// Black between the page and the transparent title bar, which otherwise shows the page's hero above the
+        /// player and reads as a seam. The window buttons stay in the title bar, above it.
+        private var titlebarCover: NSView?
+
+        /// The red button: ends the player instead of closing the window (the green button still goes full screen,
+        /// the yellow one minimizes).
+        @objc private func closePlayback(_ sender: Any?) { onClose?() }
+
+        func cover(_ window: NSWindow, title: String?) {
+            if toolbarWasVisible == nil {
+                toolbarWasVisible = window.toolbar?.isVisible
+                titleWas = window.title
+                titleVisibility = window.titleVisibility
+                titlebarWasTransparent = window.titlebarAppearsTransparent
+                backgroundWas = window.backgroundColor
+                separatorWas = window.titlebarSeparatorStyle
+                appearanceWas = window.appearance
+                window.toolbar?.isVisible = false
+                window.titlebarAppearsTransparent = true
+                window.titlebarSeparatorStyle = .none
+                // The window buttons stay (full screen, minimize and close the player are wanted while a video
+                // plays); the title bar is transparent over the black window, so the strip above it is dark.
+                window.backgroundColor = .black
+                window.appearance = NSAppearance(named: .darkAqua)
+                if let close = window.standardWindowButton(.closeButton) {
+                    closeTargetWas = close.target
+                    closeActionWas = close.action
+                    close.target = self
+                    close.action = #selector(closePlayback(_:))
+                }
+                let barHeight = window.standardWindowButton(.closeButton)?.superview?.bounds.height ?? 28
+                if let frameView = window.contentView?.superview {
+                    // Clicks go through it to the window's buttons underneath: it is only the strip's colour.
+                    let cover = PassthroughView(frame: NSRect(x: 0, y: frameView.bounds.height - barHeight,
+                                                              width: frameView.bounds.width, height: barHeight))
+                    cover.wantsLayer = true
+                    cover.layer?.backgroundColor = NSColor.black.cgColor
+                    cover.autoresizingMask = [.width, .minYMargin]
+                    // Above the page, below the title bar and its buttons.
+                    frameView.addSubview(cover, positioned: .above, relativeTo: window.contentView)
+                    titlebarCover = cover
+                }
+            }
+            // The episode's name, beside the window's buttons: the player draws no title of its own, and the
+            // next episode's name follows without the chrome being put up again.
+            if let title, !title.isEmpty {
+                window.title = title
+                window.titleVisibility = .visible
+            } else {
+                window.titleVisibility = .hidden
+            }
+        }
+
+        func uncover(_ window: NSWindow) {
+            guard let toolbarWasVisible else { return }
+            titlebarCover?.removeFromSuperview()
+            titlebarCover = nil
+            if let close = window.standardWindowButton(.closeButton) {
+                close.target = closeTargetWas
+                close.action = closeActionWas
+            }
+            window.toolbar?.isVisible = toolbarWasVisible
+            window.title = titleWas ?? ""
+            window.titleVisibility = titleVisibility ?? .visible
+            window.titlebarAppearsTransparent = titlebarWasTransparent ?? false
+            window.titlebarSeparatorStyle = separatorWas ?? .automatic
+            window.backgroundColor = backgroundWas ?? .windowBackgroundColor
+            window.appearance = appearanceWas
+            self.toolbarWasVisible = nil
+        }
+    }
+}
+#endif
+
 private struct PlayerPresentation: ViewModifier {
     @Environment(Store.self) private var store
     @Binding var playing: Channel?
     func body(content: Content) -> some View {
         #if os(macOS)
-        // The window follows the store itself: a library window closed while a video plays mustn't take it along (#2107).
-        content.onAppear { PlayerWindowController.shared.follow(store) }
+        // Playback fills the app's own window: no separate player window.
+        content.overlay {
+            if let channel = playing {
+                PlaybackView(channel: channel, onClose: { playing = nil })
+                    .environment(store)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // As Watch Now's hero: laid out from the window's top edge, and on macOS 26 extended behind
+                    // the title bar, so the picture takes that strip rather than leaving a light band above it.
+                    .discoverFullBleed()
+                    .clipped()
+                    .transition(.opacity)
+            }
+        }
         #else
         // One presentation while anything plays: the next episode replaces the channel inside the player.
         // Keyed by the channel, every change dismissed the player and presented a new one, so even a
@@ -671,37 +815,23 @@ private struct MacSidebar: View {
     @Environment(Updates.self) private var updates
     /// The section on screen was chosen again: setting the same section changes nothing, so the pushed pages stayed.
     let reselect: () -> Void
-    private var groups: [(title: String, items: [AppSection])] {
-        let groups: [(title: String, items: [AppSection])] = [(L10n.text("Browse"), [.home, .discover, .search, .live, .music, .manga, .novels, .sites, .files, .rss]),
-                                                             (L10n.text("Library"), [.history, .favorites, .downloads, .incognito, .settings])]
-        return groups.map { (title: $0.title, items: $0.items.filter { !store.hiddenSections.contains($0) }) }
+    private var items: [AppSection] {
+        [.discover, .home, .live, .music, .settings]
+            .filter { !store.hiddenSections.contains($0) }
     }
 
     var body: some View {
-        let ordered = groups.flatMap(\.items)
+        let ordered = items
         let decor = ColorThemes.shared.current.palette.regions?.decor
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                ForEach(groups, id: \.title) { group in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(group.title)
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(decor == nil ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Brand.accent.opacity(0.85)))
-                            .padding(.horizontal, 10).padding(.bottom, 4)
-                            .accessibilityAddTraits(.isHeader)
-                        ForEach(group.items) { item in
-                            // Incognito is a switch in the list, never the page on screen (#3021).
-                            let toggles = item == .incognito
-                            SidebarRow(section: item, selected: !toggles && store.section == item,
-                                       switchedOn: toggles ? Incognito.shared.isOn : nil,
-                                       decor: decor.map { $0[(ordered.firstIndex(of: item) ?? 0) % $0.count] },
-                                       badge: item.showsUpdateBadge && !updates.available.isEmpty,
-                                       shortcut: (ordered.firstIndex(of: item).map { $0 + 1 }).flatMap { $0 < 10 ? Character(String($0)) : nil }) {
-                                if toggles { Incognito.shared.toggle() }
-                                else if store.section == item { reselect() }
-                                else { store.section = item }
-                            }
-                        }
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(items) { item in
+                    SidebarRow(section: item, selected: store.section == item,
+                               switchedOn: nil,
+                               decor: decor.map { $0[(ordered.firstIndex(of: item) ?? 0) % $0.count] },
+                               badge: item.showsUpdateBadge && !updates.available.isEmpty,
+                               shortcut: (ordered.firstIndex(of: item).map { $0 + 1 }).flatMap { $0 < 10 ? Character(String($0)) : nil }) {
+                        if store.section == item { reselect() } else { store.section = item }
                     }
                 }
             }

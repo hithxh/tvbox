@@ -72,7 +72,7 @@ public actor SubtitleSearch {
     /// is the time limit for each source and for the whole search, in place of the policy's.
     public nonisolated func search(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within seconds: Double? = nil) -> AsyncStream<SubtitleSearchProgress> {
         AsyncStream { continuation in
-            let task = Task { await self.run(hint, sources: sources, within: seconds) { continuation.yield($0) }; continuation.finish() }
+            let task = Task { await self.run(hint, sources: sources, within: seconds) { @Sendable progress in _ = continuation.yield(progress) }; continuation.finish() }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
@@ -80,11 +80,11 @@ public actor SubtitleSearch {
     /// The search, all at once (for tests and callers that don't show progress).
     public func results(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within seconds: Double? = nil) async -> SubtitleSearchProgress {
         var last = SubtitleSearchProgress()
-        await run(hint, sources: sources, within: seconds) { last = $0 }
+        for await progress in search(hint, sources: sources, within: seconds) { last = progress }
         return last
     }
 
-    private func run(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within limit: Double?, report: (SubtitleSearchProgress) -> Void) async {
+    private func run(_ hint: SubtitleHint, sources: [SubtitleSearchSource], within limit: Double?, report: @Sendable (SubtitleSearchProgress) -> Void) async {
         var policy = self.policy
         if let limit { policy.perSource = limit; policy.total = limit }
         var progress = SubtitleSearchProgress()

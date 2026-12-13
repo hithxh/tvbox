@@ -29,8 +29,10 @@ actor DiscoverPainter {
     /// Up Next), whose sharp half would show its low resolution at the size of the screen. `shortFootWhenWide`: a
     /// landscape picture (a video site's thumbnail) blurs and fades only its lowest third, not its lower half: in the
     /// iPhone's portrait hero it is about half as tall as a poster, and the usual foot left most of it a blur.
-    func paint(_ source: URL, headers: [String: String] = [:], soft: Bool = false, shortFootWhenWide: Bool = false) async -> DiscoverPaint? {
-        let key = (soft ? "soft|" : "") + (shortFootWhenWide ? "wide|" : "") + source.absoluteString
+    /// `maxPixels`: the longest side to decode. Rails keep the default; a full-width hero on a large Mac asks for more.
+    func paint(_ source: URL, headers: [String: String] = [:], soft: Bool = false, shortFootWhenWide: Bool = false,
+               maxPixels: Int = 1600) async -> DiscoverPaint? {
+        let key = (soft ? "soft|" : "") + (shortFootWhenWide ? "wide|" : "") + "\(maxPixels)|" + source.absoluteString
         if let cached = cache[key] { return cached }
         if let task = pending[key] { return await task.value }
         // The rails use w500; the full-width cover needs enough pixels for the phone's display.
@@ -42,7 +44,7 @@ actor DiscoverPainter {
             let qaDelay = UserDefaults.standard.double(forKey: "qaHeroCoverDelay")
             if qaDelay > 0 { try? await Task.sleep(for: .seconds(qaDelay)) }
             #endif
-            return await self.render(url, headers: headers, soft: soft, shortFootWhenWide: shortFootWhenWide)
+            return await self.render(url, headers: headers, soft: soft, shortFootWhenWide: shortFootWhenWide, maxPixels: maxPixels)
         }
         pending[key] = task
         let result = await task.value
@@ -62,7 +64,7 @@ actor DiscoverPainter {
         static let short = Foot(blurTop: 0.36, blurBottom: 0.14, fadeTop: 0.3, fadeBottom: 0)
     }
 
-    private func render(_ url: URL, headers: [String: String], soft: Bool, shortFootWhenWide: Bool) async -> DiscoverPaint? {
+    private func render(_ url: URL, headers: [String: String], soft: Bool, shortFootWhenWide: Bool, maxPixels: Int) async -> DiscoverPaint? {
         var request = URLRequest(url: url)
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         guard let (data, response) = try? await MetadataProxy.data(for: request),
@@ -71,7 +73,7 @@ actor DiscoverPainter {
               let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 1600,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels,
                 kCGImageSourceShouldCacheImmediately: true,
               ] as CFDictionary) else { return nil }
         let rgb = palette(decoded)
@@ -254,6 +256,8 @@ struct DiscoverBackdrop: View {
     /// screen has side insets (the iPhone Duo's side bars and cameras, a phone held sideways), art only `width` wide
     /// stood in the middle with bare strips of its colour on both sides (#3026).
     @State private var bleedWidth: CGFloat = 0
+    private var trailerOpacity: CGFloat { max(0, 1 - max(0, scrollY) / (heroHeight * 0.35)) }
+    private var coverOpacity: CGFloat { max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)) }
     var body: some View {
         #if os(tvOS)
         ZStack(alignment: .top) {
@@ -284,59 +288,7 @@ struct DiscoverBackdrop: View {
             }
             HeroCoverStage(paint: paint, failed: coverFailed, box: CGSize(width: width, height: heroHeight),
                            visible: scrollY < heroHeight, drift: -max(0, scrollY) * 0.78, enabled: heroCover) { paint in
-                if fitsWidth, paint.card {
-                    // A landscape thumbnail: whole, as wide as the page, moved down to stand just above the title, clear of
-                    // the status bar and the top buttons, and fading into its colour at its top and its foot alike.
-                    let aspect = CGFloat(paint.image.width) / CGFloat(max(paint.image.height, 1))
-                    let pictureHeight = artWidth / aspect
-                    let top = max(0, heroHeight - 225 - pictureHeight)
-                    Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .top) {
-                        Image(decorative: paint.image, scale: 1).resizable()
-                            .frame(width: artWidth, height: pictureHeight)
-                            .overlay {
-                                LinearGradient(stops: Self.edgeFades(paint.color, top: 0.2, foot: 0.28), startPoint: .top, endPoint: .bottom)
-                            }
-                            .scaleEffect(1 + max(0, -scrollY) / max(heroHeight, 1) * 0.3)
-                            .padding(.top, top)
-                            .offset(y: -max(0, scrollY) * 0.78)
-                            .opacity(max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)))
-                    }
-                } else {
-                // Fitting the width: the cover's own height (a poster's foot already fades into its colour), but no less
-                // than most of the box, so a landscape picture still fills it, cropped at the sides.
-                let pictureHeight = fitsWidth
-                    ? max(artWidth * CGFloat(paint.image.height) / CGFloat(max(paint.image.width, 1)), heroHeight * 0.6) : heroHeight
-                // The page's width for layout, the whole bleed for the art: in an overlay, so the wider art doesn't
-                // widen the page under the side bars.
-                Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .top) {
-                    Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
-                        .frame(width: artWidth, height: pictureHeight)
-                        // Fitting the width, pulling down stretches it from its top edge, which stays put.
-                        .scaleEffect(fitsWidth ? 1 + max(0, -scrollY) / max(pictureHeight, 1) : 1.2 + max(0, -scrollY) / max(heroHeight, 1),
-                                     anchor: fitsWidth ? .top : .center)
-                        .offset(y: fitsWidth ? -max(0, scrollY) * 0.78 : -scrollY * 0.78)
-                        .opacity(max(0, 1 - max(0, scrollY - heroHeight * 0.45) / (heroHeight * 0.55)))
-                        .opacity(videoReady ? 0 : 1)
-                        .frame(width: artWidth, height: heroHeight, alignment: .top).clipped()
-                        // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
-                        // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
-                        // picture: the art shows through the gradient as it did through the mask.
-                        .overlay {
-                            if fitsWidth {
-                                // The fade ends at the picture's own foot, not the box's: a landscape cover is shorter
-                                // than the box, and a fade measured on the box began under it, so the picture stopped
-                                // at a hard edge above the colour. Eased, over the picture's lower part: a straight ramp
-                                // shows as a band where it starts and where it ends.
-                                let foot = min(1, pictureHeight / max(heroHeight, 1))
-                                LinearGradient(stops: Self.footFade(paint.color, from: max(0, foot - 0.32), to: foot),
-                                               startPoint: .top, endPoint: .bottom)
-                            } else {
-                                LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
-                                               startPoint: .top, endPoint: .bottom)
-                            }
-                        }
-                }
-                }
+                stageCover(paint, artWidth: artWidth)
             }
             if let trailer, playsTrailer {
                 // On the Mac the video runs on under the sidebar, mirrored there, while staying centred on the page
@@ -350,7 +302,7 @@ struct DiscoverBackdrop: View {
                         .clipped()
                 }
                     .offset(y: -max(0, scrollY) * 0.78)
-                    .opacity(max(0, 1 - max(0, scrollY) / (heroHeight * 0.35)))
+                    .opacity(trailerOpacity)
                     .allowsHitTesting(false)
             }
         }
@@ -364,5 +316,62 @@ struct DiscoverBackdrop: View {
         .onChange(of: trailer?.key) { _, _ in videoReady = false }
         .onChange(of: playsTrailer) { _, plays in if !plays { videoReady = false } }
         #endif
+    }
+
+    @ViewBuilder
+    private func stageCover(_ paint: DiscoverPaint, artWidth: CGFloat) -> some View {
+        if fitsWidth, paint.card {
+            // A landscape thumbnail: whole, as wide as the page, moved down to stand just above the title, clear of
+            // the status bar and the top buttons, and fading into its colour at its top and its foot alike.
+            let aspect = CGFloat(paint.image.width) / CGFloat(max(paint.image.height, 1))
+            let pictureHeight = artWidth / aspect
+            let top = max(0, heroHeight - 225 - pictureHeight)
+            Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .top) {
+                Image(decorative: paint.image, scale: 1).resizable()
+                    .frame(width: artWidth, height: pictureHeight)
+                    .overlay {
+                        LinearGradient(stops: Self.edgeFades(paint.color, top: 0.2, foot: 0.28), startPoint: .top, endPoint: .bottom)
+                    }
+                    .scaleEffect(1 + max(0, -scrollY) / max(heroHeight, 1) * 0.3)
+                    .padding(.top, top)
+                    .offset(y: -max(0, scrollY) * 0.78)
+                    .opacity(coverOpacity)
+            }
+        } else {
+            // Fitting the width: the cover's own height (a poster's foot already fades into its colour), but no less
+            // than most of the box, so a landscape picture still fills it, cropped at the sides.
+            let pictureHeight = fitsWidth
+                ? max(artWidth * CGFloat(paint.image.height) / CGFloat(max(paint.image.width, 1)), heroHeight * 0.6) : heroHeight
+            // The page's width for layout, the whole bleed for the art: in an overlay, so the wider art doesn't
+            // widen the page under the side bars.
+            Color.clear.frame(width: width, height: heroHeight).overlay(alignment: .top) {
+                Image(decorative: paint.image, scale: 1).resizable().scaledToFill()
+                    .frame(width: artWidth, height: pictureHeight)
+                    // Fitting the width, pulling down stretches it from its top edge, which stays put.
+                    .scaleEffect(fitsWidth ? 1 + max(0, -scrollY) / max(pictureHeight, 1) : 1.2 + max(0, -scrollY) / max(heroHeight, 1),
+                                 anchor: fitsWidth ? .top : .center)
+                    .offset(y: fitsWidth ? -max(0, scrollY) * 0.78 : -scrollY * 0.78)
+                    .opacity(coverOpacity)
+                    .opacity(videoReady ? 0 : 1)
+                    .frame(width: artWidth, height: heroHeight, alignment: .top).clipped()
+                    // The foot fades into the colour under it. Drawn over in that colour, not masked: a mask over art
+                    // that moves with the scroll was rendered offscreen again on every frame (#3412). The same
+                    // picture: the art shows through the gradient as it did through the mask.
+                    .overlay {
+                        if fitsWidth {
+                            // The fade ends at the picture's own foot, not the box's: a landscape cover is shorter
+                            // than the box, and a fade measured on the box began under it, so the picture stopped
+                            // at a hard edge above the colour. Eased, over the picture's lower part: a straight ramp
+                            // shows as a band where it starts and where it ends.
+                            let foot = min(1, pictureHeight / max(heroHeight, 1))
+                            LinearGradient(stops: Self.footFade(paint.color, from: max(0, foot - 0.32), to: foot),
+                                           startPoint: .top, endPoint: .bottom)
+                        } else {
+                            LinearGradient(stops: [.init(color: paint.color.opacity(0), location: 0.72), .init(color: paint.color, location: 1)],
+                                           startPoint: .top, endPoint: .bottom)
+                        }
+                    }
+            }
+        }
     }
 }

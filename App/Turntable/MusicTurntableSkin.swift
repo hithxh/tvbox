@@ -262,10 +262,12 @@ struct MusicTurntableNowPlaying<Menu: View>: View {
             let insets = EdgeInsets()
             #endif
             let screen = CGSize(width: size.width + insets.leading + insets.trailing, height: size.height + insets.top + insets.bottom)
+            let density = size.height * (wide ? CGFloat(0.11) : CGFloat(0.08))
+            let recordsPerPoint = CGFloat(1) / max(CGFloat(40), density)
             ZStack {
                 if let stage = director.stage {
                     TurntableSceneView(director: director, stage: stage, active: music.presentsPlayer, pace: director.pace, browsing: director.browsing,
-                                       recordsPerPoint: 1 / max(40, size.height * (wide ? 0.11 : 0.08)),
+                                       recordsPerPoint: recordsPerPoint,
                                        scroll: { director.scroll(by: $0) },
                                        endScroll: { director.endScroll(velocity: $0) },
                                        tap: { director.tap($0, music: music, wide: wide) })
@@ -294,7 +296,7 @@ struct MusicTurntableNowPlaying<Menu: View>: View {
             withAnimation(.easeInOut(duration: 0.8)) { tint = color }
         }
         #if os(macOS)
-        .focusable()
+        .focusable(true, onFocusChange: { _ in })
         .focusEffectDisabled()
         .onKeyPress(.upArrow) { director.focus(director.focused - 1); return .handled }
         .onKeyPress(.downArrow) { director.focus(director.focused + 1); return .handled }

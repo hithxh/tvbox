@@ -67,7 +67,6 @@ struct WatchNowTVPage: View {
             case .source(let site): WatchNowTVSourceRail(site: site, config: config)
             }
         }
-        WatchNowEditButton().focusSection()
     }
 
     @ViewBuilder private func sectionRow(_ section: HomeSection) -> some View {
@@ -78,9 +77,9 @@ struct WatchNowTVPage: View {
             let heroIDs = Set(upNext.map(\.id))
             let history = store.continueWatching.filter { !heroIDs.contains($0.id) }
             if !history.isEmpty {
-                WatchNowTVRail(title: L10n.text("Continue Watching"), seeAll: WatchNowTVSeeAll(height: HistoryMetrics.landscapeCard / HistoryMetrics.landscapeShape) { store.section = .history }) {
+                WatchNowTVRail(title: L10n.text("Continue Watching"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height, route: Route { AnyView(PlaybackHistoryView()) })) {
                     ForEach(history.prefix(12)) {
-                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                        HistoryCard(entry: $0, cardWidth: DiscoverLayout.posterWidth)
                     }
                 }
                 .id("continue")
@@ -105,21 +104,10 @@ struct WatchNowTVPage: View {
         case .recommendations: RecommendationsView(config: config, rails: true).id("recommendations")
         case .favorites:
             if !store.homeFavorites.isEmpty {
-                WatchNowTVRail(title: L10n.text("Favorites"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height) { store.section = .favorites }) {
+                WatchNowTVRail(title: L10n.text("Favorites"), seeAll: WatchNowTVSeeAll(height: WatchNowTVCover.height, route: Route { AnyView(FavoritesView()) })) {
                     ForEach(Array(store.homeFavorites.prefix(20))) { WatchNowTVFavorite(item: $0) }
                 }
                 .id("favorites")
-            }
-        case .liveTV:
-            if !store.liveSources.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    WatchNowTVHeading(title: L10n.text("Live TV"))
-                    // Every platform, then one row of playlists.
-                    LiveSourceGrid(sources: store.liveSources.filter(\.isBuiltIn) + store.liveSources.filter { !$0.isBuiltIn }.prefix(3), titled: false)
-                        .padding(.horizontal, DiscoverLayout.gutter).padding(.vertical, 24)
-                        .focusSection()
-                }
-                .id("live")
             }
         }
     }
@@ -590,8 +578,9 @@ struct WatchNowTVCategoryRail: View {
     var failed: Set<String> = []
     var coverFailed: Bool { paint == nil && selected.map(failed.contains) == true }
 
-    /// Artwork for each title, two at a time, the shown one first: on Apple TV the TMDB backdrop this device already has
-    /// for it (from its page), else its own poster, blurred; on iPhone the TMDB cover, else its own. Never a new TMDB lookup.
+    /// Artwork for each title, two at a time, the shown one first: on Apple TV the TMDB backdrop for it, else its own
+    /// poster, blurred; on iPhone and the Mac the TMDB cover, else its own. A title no page has matched yet is looked up
+    /// on TMDB by name here (`heroDetails`): its own cover is usually too small to fill the hero.
     func load(_ entries: [PlaybackHistoryEntry]) async {
         if selected == nil || !entries.contains(where: { $0.id == selected }) { selected = entries.first?.id }
         let missing = entries.filter { paints[$0.id] == nil }
@@ -599,12 +588,23 @@ struct WatchNowTVCategoryRail: View {
             var remaining = missing.makeIterator()
             func enqueue(_ entry: PlaybackHistoryEntry) {
                 group.addTask {
-                    let details = await Self.knownDetails(entry.context)
+                    let details = await Self.heroDetails(entry.context)
                     #if os(tvOS)
                     let paint: DiscoverPaint? = if let backdrop = details?.backdrop {
-                        await DiscoverPainter.shared.paint(backdrop)
+                        await DiscoverPainter.shared.paint(Self.original(backdrop), maxPixels: 2400)
                     } else if let poster = entry.context.poster {
-                        await DiscoverPainter.shared.paint(poster, headers: entry.context.posterHeaders ?? [:], soft: true)
+                        await DiscoverPainter.shared.paint(Self.heroSized(poster), headers: entry.context.posterHeaders ?? [:], soft: true)
+                    } else { nil }
+                    #elseif os(macOS)
+                    // The Mac's hero is wide: TMDB's landscape backdrop fills it without cropping a portrait cover.
+                    // The portrait cover is the fallback for a work TMDB has no backdrop for, and the source's own
+                    // cover (enlarged from Douban's small copy) for one with no TMDB answer at all.
+                    let paint: DiscoverPaint? = if let backdrop = details?.backdrop {
+                        await DiscoverPainter.shared.paint(Self.original(backdrop), maxPixels: 2400)
+                    } else if let poster = details?.heroPoster ?? details?.poster {
+                        await DiscoverPainter.shared.paint(poster)
+                    } else if let poster = entry.context.poster {
+                        await DiscoverPainter.shared.paint(Self.heroSized(poster), headers: entry.context.posterHeaders ?? [:])
                     } else { nil }
                     #else
                     // The phone's hero is portrait: a cover fills it, sharp at the top, as Discover's. A source's own
@@ -612,7 +612,8 @@ struct WatchNowTVCategoryRail: View {
                     let paint: DiscoverPaint? = if let poster = details?.heroPoster ?? details?.poster {
                         await DiscoverPainter.shared.paint(poster)
                     } else if let poster = entry.context.poster {
-                        await DiscoverPainter.shared.paint(poster, headers: entry.context.posterHeaders ?? [:], shortFootWhenWide: Self.portraitHero)
+                        await DiscoverPainter.shared.paint(Self.heroSized(poster), headers: entry.context.posterHeaders ?? [:],
+                                                          shortFootWhenWide: Self.portraitHero)
                     } else { nil }
                     #endif
                     return (entry.id, details, paint)
@@ -633,6 +634,50 @@ struct WatchNowTVCategoryRail: View {
     #else
     private nonisolated static let portraitHero = false
     #endif
+
+    /// Douban's `s_ratio_poster` is 270 pixels wide, a fifth of what a full-width hero needs; the same picture at
+    /// `l_ratio_poster` is 1080 (#…). Used only for the hero, whose size a rail's cover never reaches.
+    nonisolated static func heroSized(_ url: URL) -> URL {
+        guard url.absoluteString.contains("s_ratio_poster") else { return url }
+        return URL(string: url.absoluteString.replacingOccurrences(of: "s_ratio_poster", with: "l_ratio_poster")) ?? url
+    }
+
+    /// TMDB's backdrop at its own size: `details` gives w1280, which a hero on a wide Mac would enlarge. Other
+    /// pictures are left as they are.
+    nonisolated static func original(_ url: URL) -> URL {
+        guard ["images.tmdb.org", "image.tmdb.org"].contains(url.host ?? "") else { return url }
+        var text = url.absoluteString
+        for size in ["/w500/", "/w780/", "/w1280/", "/original/"] where text.contains(size) {
+            text = text.replacingOccurrences(of: size, with: "/original/")
+        }
+        return URL(string: text) ?? url
+    }
+
+    /// The hero's details: the match the title's page kept, else TMDB's own search for the name the source gives it.
+    /// A source's poster is often 270 pixels wide, which a full-width hero cannot fill without showing every pixel;
+    /// the search is one request per title the hero paints, and only when no match is kept. It is not saved as a
+    /// choice: the title's page still asks, and the viewer still decides (a wrong search match must not stick).
+    nonisolated static func heroDetails(_ context: PlaybackHistoryContext) async -> TMDBMatch.Details? {
+        if let kept = await knownDetails(context) { return kept }
+        guard TMDBMatch.enabled else { return nil }
+        let name = SeasonTitles.parse(context.videoName).core
+        guard !name.isEmpty, let results = try? await TMDBMatch.search(name) else { return nil }
+        let wanted = TitleMatch.normalize(name)
+        let named = results.filter { result in
+            [result.name, result.originalName ?? ""].contains { TitleMatch.normalize($0) == wanted }
+        }
+        let year = context.year.flatMap { text -> Int? in
+            let digits = text.prefix(4)
+            return digits.count == 4 ? Int(digits) : nil
+        }
+        // A release in another country is often a year apart from the source's listing, as `SourceTitleMatch` counts.
+        let match = named.first { result in
+            guard let year, let other = result.year else { return false }
+            return abs(other - year) <= 1
+        } ?? named.first
+        guard let match else { return nil }
+        return try? await TMDBMatch.details(match.mediaType, id: match.id, season: nil)
+    }
 
     /// The details the title's page found: the work the viewer chose for it, else a match kept on this device.
     /// Display only, so the kept answer is read however old it is (#5456): the expiry in `answer(for:)` is for

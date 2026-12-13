@@ -105,9 +105,11 @@ public enum JSONValue: Codable, Equatable, Sendable {
     }
     public var string: String? {
         switch self {
-        case .string(let v): v
-        case .number(let v): v.rounded() == v ? String(format: "%.0f", v) : String(v)
-        default: nil
+        case .string(let v): return v
+        case .number(let v):
+            if v.rounded() == v { return String(format: "%.0f", v) }
+            return String(v)
+        default: return nil
         }
     }
     public var int: Int? { string.flatMap(Int.init) }

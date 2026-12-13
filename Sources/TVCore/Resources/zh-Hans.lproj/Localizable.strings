@@ -4,7 +4,7 @@
 "This folder has no videos Apple devices can play." = "此文件夹中没有 Apple 设备可以播放的视频。";
 "Yingxia" = "映匣";
 "Yingxia / TVBOX" = "映匣 / TVBOX";
-"Watch Now" = "现在观看";
+"Watch Now" = "点播";
 "Live TV" = "直播";
 "Sources" = "点播源";
 "Favorites" = "收藏";
@@ -615,7 +615,7 @@
 "Save" = "保存";
 "Import Danmaku File" = "导入弹幕文件";
 "Import Bilibili XML or Dandanplay JSON from Files. Imported comments do not require a network connection." = "从文件 App 导入 Bilibili XML 或弹弹play JSON，导入后无需联网即可显示。";
-"Playback History" = "播放历史";
+"Playback History" = "继续观看";
 "Continue Watching" = "继续观看";
 "No Playback History Yet" = "暂无播放历史";
 "Videos you watch appear here, ready to pick up where you left off." = "看过的视频会出现在这里，可从上次停下的地方继续观看。";
@@ -3969,3 +3969,11 @@
 "Unread" = "未读";
 "%lld feeds could not be refreshed; their saved articles stay." = "%lld 个订阅刷新失败，继续使用已保存的文章。";
 "“%@” could not be refreshed; its saved articles stay." = "“%@”刷新失败，继续使用已保存的文章。";
+"Choose a channel in Settings → Live TV → Live Channels." = "在「设置 → 直播 → 直播频道」中选择一个频道。";
+"Live Channels in Settings" = "设置中的直播频道";
+"Starting Live TV…" = "正在打开直播…";
+"Choose the platforms and playlists Live TV shows." = "选择直播中显示的直播平台和播放列表。";
+"Subscriptions, cloud drives, platform sign-ins and live plugins are managed in Settings." = "订阅、网盘、平台登录和直播插件都在设置中管理。";
+"Account & Sync" = "账号与同步";
+"Privacy & Data" = "隐私与数据";
+"About & Help" = "关于与帮助";

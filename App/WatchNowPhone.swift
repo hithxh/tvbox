@@ -12,8 +12,13 @@ struct WatchNowPhonePage: View {
     @State private var hero = WatchNowHeroState()
     /// Scrolled past the hero: the bar is over the app's own background again.
     @State private var pastHero = false
-    /// The bar's Clear history asking, as on the history page itself (#3520).
-    @State private var confirmsDelete = false
+    /// Global Search from Watch Now's top right, as Music's search.
+    @State private var searchText = ""
+
+    init(config: Subscription, sections: Set<HomeSection>) {
+        self.config = config
+        self.sections = sections
+    }
 
     /// The newest titles not finished yet, for the hero.
     private var upNext: [PlaybackHistoryEntry] {
@@ -43,6 +48,19 @@ struct WatchNowPhonePage: View {
                         }
                         LazyVStack(alignment: .leading, spacing: 30) {
                             rows { id in withAnimation(.smooth) { scroller.scrollTo(id, anchor: .top) } }
+                            RouteLink { DownloadsView() } label: {
+                                HStack(spacing: 10) {
+                                    Label(AppSection.downloads.title, systemImage: AppSection.downloads.icon)
+                                    Spacer(minLength: 8)
+                                    Image(systemName: "chevron.forward")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .padding(.horizontal, DiscoverLayout.gutter)
+                                .padding(.top, 10)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("home.offlineCache")
                         }
                     }
                     .padding(.top, entries.isEmpty ? 8 : 0)
@@ -86,30 +104,26 @@ struct WatchNowPhonePage: View {
         .toolbarBackground(tabBarBackground, for: .tabBar)
         .toolbarColorScheme(entries.isEmpty ? nil : hero.paint?.isDark == false ? .light : .dark, for: .navigationBar)
         #endif
-        // The history page's Clear history, where the titles actually are: the same menu, the same ask (#3520).
-        .toolbar {
-            if !store.visibleHistory.isEmpty {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button(L10n.text("Clear history"), systemImage: "trash", role: .destructive) { confirmsDelete = true }
-                    } label: {
-                        Label(L10n.text("More"), systemImage: "ellipsis")
-                    }
-                    .historyDeleteConfirmation(isPresented: $confirmsDelete, perform: clearHistory)
-                    .accessibilityIdentifier("home.clearHistory")
-                }
-            }
-        }
+        .catalogSearchable(text: $searchText, prompt: L10n.text("Search videos"))
+        .onSearchSubmit { searchGlobally() }
         .ignoresSafeArea(edges: entries.isEmpty ? [] : .top)
         #if os(macOS)
         .heroUnderToolbar(!entries.isEmpty && !pastHero, scheme: hero.paint.map { $0.isDark ? .dark : .light })
         #endif
     }
 
-    /// The same removal as the history page's Clear history: every title the viewer can see, with its cached content.
-    private func clearHistory() {
-        store.playbackHistory.remove(Set(store.visibleHistory.map(\.id)))
+    /// The search field at the top right opens Global Search on its results, as Music's search field does.
+    private func searchGlobally() {
+        guard let config = store.subscription else { return }
+        let keyword = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !keyword.isEmpty else { return }
+        store.searchModel.search(keyword, config: config) { [store] site in
+            store.leftOutOfSearch(site, origin: config.origin)
+        }
+        searchText = ""
+        store.section = .search
     }
+
 
     @ViewBuilder private func rows(jump: @escaping (String) -> Void) -> some View {
         // In the viewer's order, with the sources they added (#3808).
@@ -119,7 +133,6 @@ struct WatchNowPhonePage: View {
             case .source(let site): WatchNowPhoneSourceRail(site: site, config: config)
             }
         }
-        WatchNowEditButton().padding(.top, 24)
     }
 
     /// A row's long press: the other lists of the page, in their order (#2967).
@@ -148,9 +161,9 @@ struct WatchNowPhonePage: View {
             // keep reporting it as a bug, so let jo32 decide whether the trade-off is worth it.
             let history = store.continueWatching
             if !history.isEmpty {
-                WatchNowPhoneShelf(title: L10n.text("Continue Watching"), action: { openSection(.history) }) {
+                WatchNowPhoneShelf(title: L10n.text("Continue Watching"), route: Route { AnyView(PlaybackHistoryView()) }) {
                     ForEach(history.prefix(12)) {
-                        HistoryCard(entry: $0, posterAspectRatio: HistoryMetrics.landscapeShape, cardWidth: HistoryMetrics.landscapeCard)
+                        HistoryCard(entry: $0, cardWidth: DiscoverLayout.posterWidth)
                     }
                 }
                 .accessibilityIdentifier("home.continueWatching")
@@ -179,21 +192,9 @@ struct WatchNowPhonePage: View {
             .contextMenu { jumpMenu(in: section, jump: jump) }
         case .favorites:
             if !store.homeFavorites.isEmpty {
-                WatchNowPhoneShelf(title: L10n.text("Favorites"), action: { openSection(.favorites) }) {
+                WatchNowPhoneShelf(title: L10n.text("Favorites"), route: Route { AnyView(FavoritesView()) }) {
                     ForEach(Array(store.homeFavorites.prefix(20))) { WatchNowPhoneFavorite(item: $0) }
                 }
-                .contextMenu { jumpMenu(in: section, jump: jump) }
-            }
-        case .liveTV:
-            if !store.liveSources.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    WatchNowPhoneHeading(title: L10n.text("Live TV"), action: { openSection(.live) })
-                    // Every platform, then one row of playlists. Grouped (#3089): a playlist-only subscription's card
-                    // shows the subscription's own name, as the Live tab does, instead of the playlist's generic one.
-                    LiveSourceGrid(sources: store.liveSources.filter(\.isBuiltIn) + store.liveSources.filter { !$0.isBuiltIn }.prefix(3), titled: false, grouped: true)
-                        .padding(.horizontal, DiscoverLayout.gutter)
-                }
-                .id("live")
                 .contextMenu { jumpMenu(in: section, jump: jump) }
             }
         }

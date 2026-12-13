@@ -17,6 +17,9 @@ import TVCore
     @State private var douyinHandoff: DouyinHandoff.Link?
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     #endif
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var macAppDelegate
+    #endif
     #if os(iOS) || os(macOS)
     /// A link or an opened file that asks to add a subscription, waiting for the viewer to agree (#167, #983).
     /// Apple TV opens no links or files.
@@ -453,6 +456,28 @@ struct SubscriptionImportView: View {
 #endif
 
 #if os(macOS)
+/// Opens the main window when the app launches without one, and when the Dock icon is clicked and every window was
+/// closed. State restoration usually does this; with it off, or after a build that changes the scene's identity,
+/// the app can otherwise sit with no window at all.
+@MainActor
+private final class MacAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // SwiftUI creates its window after this returns, so look again once it has had its turn.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Self.openMainWindowIfNeeded() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { Self.openMainWindowIfNeeded() }
+        return true
+    }
+
+    private static func openMainWindowIfNeeded() {
+        let hasWindow = NSApp.windows.contains { $0.canBecomeMain && $0.isVisible }
+        guard !hasWindow else { return }
+        NSApp.sendAction(Selector(("newWindow:")), to: nil, from: nil)
+    }
+}
+
 /// Brings the main window back the size and in the place it was left at (#1060). `.defaultSize` still decides the
 /// very first launch.
 private struct MacWindowFrameAutosave: NSViewRepresentable {
